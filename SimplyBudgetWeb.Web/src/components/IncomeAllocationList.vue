@@ -132,7 +132,7 @@ function applyPercentage(category: ExpenseCategoryDto) {
           </span>
         </div>
         <div class="text-caption text-medium-emphasis">
-          Current: {{ formatCents(category.currentBalance) }} &middot; Remaining:
+          Current: <span :class="{ 'text-error': category.currentBalance < 0 }">{{ formatCents(category.currentBalance) }}</span> &middot; Remaining:
           <template v-if="category.usePercentage">
             <a href="#" class="allocation-link" @click.prevent="applyPercentage(category)">
               {{ category.budgetedPercentage }}%

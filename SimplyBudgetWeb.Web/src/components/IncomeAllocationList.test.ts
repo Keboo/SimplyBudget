@@ -53,6 +53,7 @@ describe('IncomeAllocationList', () => {
     await flushPromises()
 
     expect(wrapper.text()).toContain(`Current: ${expected}`)
+    expect(wrapper.find('.category-info .text-error').exists()).toBe(currentBalance < 0)
     expect(wrapper.text()).not.toContain('Current: $200.00')
     expect(wrapper.text()).not.toContain('Current: $50.00')
   })
