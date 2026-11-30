@@ -122,6 +122,14 @@ public abstract class UITestBase : IAsyncDisposable
                     ]);
                 });
 
+            // These nil GUIDs are not Entra registrations. The UI tests exercise anonymous
+            // or mocked authentication and must not require production identity settings.
+            foreach (var name in new[] { "entra-client-id", "entra-tenant-id" })
+            {
+                var parameter = appHost.Resources.OfType<ParameterResource>().Single(x => x.Name == name);
+                await parameter.SetValueAsync(Guid.Empty.ToString(), cancellationToken);
+            }
+
             // Force the database to run in an in-memory containers
             var sqlServer = appHost.Resources.OfType<SqlServerServerResource>()
                 .First(x => x.Name == Resources.SqlServer);
