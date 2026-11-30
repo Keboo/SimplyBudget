@@ -152,7 +152,7 @@ function applyPercentage(category: ExpenseCategoryDto) {
             </span>
           </template>
         </div>
-        <div v-if="category.currentBalance < 0" class="text-caption text-warning">
+        <div v-if="category.currentBalance < 0 && negativeBalanceSuggestionFor(category) >= remainingBudgetFor(category)" class="text-caption text-warning">
           Suggested allocation:
           <a
             v-if="negativeBalanceSuggestionFor(category) > 0"

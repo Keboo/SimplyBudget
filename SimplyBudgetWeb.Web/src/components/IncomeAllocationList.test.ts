@@ -73,6 +73,7 @@ describe('IncomeAllocationList', () => {
   })
 
   it('suggests an allocation to cover a negative balance', async () => {
+    api.get.mockResolvedValue({ 1: { currentAmount: 0, remainingAmount: 20000 } })
     const wrapper = mountList([category({ currentBalance: -27734 })])
     await flushPromises()
 
@@ -88,6 +89,7 @@ describe('IncomeAllocationList', () => {
   })
 
   it('limits a negative-balance suggestion to the income still available', async () => {
+    api.get.mockResolvedValue({ 1: { currentAmount: 0, remainingAmount: 10000 } })
     const wrapper = mountList(
       [category({ currentBalance: -27734 }), category({ id: 2, name: 'Rent' })],
       { 2: '400.00' },
@@ -107,6 +109,7 @@ describe('IncomeAllocationList', () => {
   })
 
   it('prompts for an income amount when a negative balance has no available suggestion', async () => {
+    api.get.mockResolvedValue({ 1: { currentAmount: 0, remainingAmount: 0 } })
     const wrapper = mountList([category({ currentBalance: -27734 })])
     await flushPromises()
     await wrapper.setProps({ totalCents: 0 })
@@ -114,6 +117,13 @@ describe('IncomeAllocationList', () => {
     expect(wrapper.text()).toContain('Suggested allocation:')
     expect(wrapper.text()).toContain('Enter an income amount to see a suggestion.')
     expect(wrapper.find('[aria-label^="Allocate "]').exists()).toBe(false)
+  })
+
+  it('hides a negative-balance suggestion smaller than the remaining budget', async () => {
+    const wrapper = mountList([category({ currentBalance: -27734 })])
+    await flushPromises()
+    expect(wrapper.text()).toContain('Remaining: $1,000.00')
+    expect(wrapper.text()).not.toContain('Suggested allocation:')
   })
 
   it('updates Current when the category balance changes, not when draft allocations change', async () => {
