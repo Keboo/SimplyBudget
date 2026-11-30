@@ -133,3 +133,37 @@ describe('category edit dialog validation and recovery', () => {
     expect(editor.props('modelValue')).toBe(false)
   })
 })
+
+describe('adding expense categories', () => {
+  it.each([390, 1440])('preserves the %ipx editor layout and prevents duplicate saves while allowing retry', async width => {
+    vi.stubGlobal('innerWidth', width)
+    const wrapper = await setup('Expense Categories')
+    await click('Add Category')
+    const dialog = wrapper.findAllComponents(components.VDialog).find(dialog => dialog.props('modelValue'))!
+    expect(dialog.props('fullscreen')).toBe(width === 390)
+    expect(dialog.getComponent(components.VCard).classes('phone-settings-editor')).toBe(width === 390)
+    const name = dialog.findAllComponents(components.VTextField).find(field => field.props('label') === 'Name')!.get('input')
+    await name.setValue('New category')
+    let rejectSave!: (error: Error) => void
+    api.post.mockImplementationOnce(() => new Promise((_resolve, reject) => { rejectSave = reject }))
+
+    await click('Add')
+    await name.trigger('keydown.enter')
+    expect(api.post).toHaveBeenCalledTimes(1)
+    expect(api.post).toHaveBeenCalledWith('/api/expense-categories', {
+      name: 'New category', description: '', categoryName: '',
+      budgetedAmount: 0, budgetedPercentage: 0, cap: null, accountId: null,
+    })
+    expect(dialog.props('persistent')).toBe(true)
+    expect(dialog.findAllComponents(components.VBtn).find(button => button.text() === 'Cancel')!.props('disabled')).toBe(true)
+
+    rejectSave(new Error('Request timed out. Please try again.'))
+    await flushPromises()
+    expect(dialog.props('modelValue')).toBe(true)
+    expect(dialog.props('persistent')).toBe(false)
+    expect(name.element.value).toBe('New category')
+    await click('Add')
+    expect(api.post).toHaveBeenCalledTimes(2)
+    expect(dialog.props('modelValue')).toBe(false)
+  })
+})

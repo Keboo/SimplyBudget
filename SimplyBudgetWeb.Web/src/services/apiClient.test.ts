@@ -17,6 +17,52 @@ describe('apiClient', () => {
   afterEach(() => {
     fetchMock.mockReset()
     vi.unstubAllGlobals()
+    vi.useRealTimers()
+  })
+
+  describe('timeouts', () => {
+    it.each(['get', 'post', 'put', 'delete', 'download'] as const)('preserves the abort error as the cause for %s requests', async method => {
+      vi.useFakeTimers()
+      const abortError = new Error('The operation was aborted.')
+      abortError.name = 'AbortError'
+      fetchMock.mockImplementation((_url, init) => new Promise((_resolve, reject) => {
+        init!.signal!.addEventListener('abort', () => reject(abortError))
+      }))
+
+      const failure = apiClient[method]('/api/test').catch((error: unknown) => error)
+      await vi.advanceTimersByTimeAsync(30_000)
+      const error = await failure
+
+      expect(error).toBeInstanceOf(Error)
+      expect((error as Error).message).toBe('Request timed out. Please try again.')
+      expect((error as Error).cause).toBe(abortError)
+      expect(fetchMock.mock.calls[0]![1]!.signal!.aborted).toBe(true)
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it.each(['get', 'upload'] as const)('times out a hanging token provider before sending %s requests', async method => {
+      vi.useFakeTimers()
+      setTokenProvider(() => new Promise(() => {}))
+      const request = method === 'upload'
+        ? apiClient.upload('/api/receipts', new FormData())
+        : apiClient.get('/api/receipts')
+      const rejection = expect(request).rejects.toThrow('Authentication timed out. Please sign in again.')
+
+      await vi.advanceTimersByTimeAsync(15_000)
+      await rejection
+
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(vi.getTimerCount()).toBe(0)
+    })
+
+    it('passes through non-abort fetch errors and clears the timeout', async () => {
+      vi.useFakeTimers()
+      const error = new Error('Network unavailable')
+      fetchMock.mockRejectedValue(error)
+
+      await expect(apiClient.get('/api/receipts')).rejects.toBe(error)
+      expect(vi.getTimerCount()).toBe(0)
+    })
   })
 
   describe('upload', () => {
