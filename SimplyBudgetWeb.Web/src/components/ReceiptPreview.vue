@@ -88,6 +88,9 @@ onBeforeUnmount(() => {
       <v-btn v-if="controls && flatUrl && !adjusting" variant="outlined" class="mt-2 mr-2" :aria-pressed="showOriginal" @click="showOriginal = !showOriginal">
         {{ showOriginal ? 'Show flat view' : 'Show original' }}
       </v-btn>
+      <v-btn v-if="controls && flatUrl && !adjusting" :href="flatUrl" target="_blank" rel="noopener noreferrer" variant="text" prepend-icon="mdi-open-in-new" class="mt-2">
+        Open flat receipt
+      </v-btn>
       <v-btn v-if="controls" :href="originalUrl" target="_blank" rel="noopener noreferrer" variant="text" prepend-icon="mdi-open-in-new" class="mt-2">
         Open original receipt
       </v-btn>
