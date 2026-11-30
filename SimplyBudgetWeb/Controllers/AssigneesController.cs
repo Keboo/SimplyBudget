@@ -40,8 +40,9 @@ public class AssigneesController(BudgetWebContext context) : ControllerBase
 
     private static AssigneeDto ToDto(PendingExpenseAssignee a) => new(
         Id: a.ID,
-        Name: a.Name
+        Name: a.Name,
+        Email: a.Email
     );
 }
 
-public record AssigneeDto(int Id, string Name);
+public record AssigneeDto(int Id, string Name, string? Email);

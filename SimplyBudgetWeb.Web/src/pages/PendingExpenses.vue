@@ -38,7 +38,14 @@ const ruleSourceItem = ref<PendingExpenseDto | null>(null)
 
 // "All" plus the real filter options; used for both the toolbar filter and the
 // page-level assignee filter.
-const assigneeFilterOptions = computed(() => [{ id: null, name: 'All' }, ...assignees.value])
+function assigneeLabel(assignee: AssigneeDto) {
+  const name = assignee.name || 'Unnamed'
+  return assignee.email ? `${name} (${assignee.email})` : name
+}
+const assigneeFilterOptions = computed(() => [
+  { id: null, label: 'All' },
+  ...assignees.value.map(assignee => ({ id: assignee.id, label: assigneeLabel(assignee) })),
+])
 const filteredItems = computed(() => {
   const searchText = search.value.trim()
   if (!searchText) return items.value
@@ -257,7 +264,7 @@ onMounted(() => {
       <v-select
         label="Assignee"
         :items="assigneeFilterOptions"
-        item-title="name"
+        item-title="label"
         item-value="id"
         v-model="assigneeId"
         density="compact"
@@ -342,7 +349,7 @@ onMounted(() => {
               </template>
               <v-list aria-label="Assign pending expense">
                 <v-list-item title="Unassign" :disabled="item.assigneeId === null" @click="updateAssignee(item, null)" />
-                <v-list-item v-for="assignee in assignees" :key="assignee.id" :title="assignee.name ?? 'Unnamed'" @click="updateAssignee(item, assignee.id)" />
+                <v-list-item v-for="assignee in assignees" :key="assignee.id" :title="assigneeLabel(assignee)" @click="updateAssignee(item, assignee.id)" />
               </v-list>
             </v-menu>
             <div class="d-flex flex-wrap ga-2">
@@ -411,7 +418,7 @@ onMounted(() => {
                       <v-list-item
                         v-for="assignee in assignees"
                         :key="assignee.id"
-                        :title="assignee.name ?? 'Unnamed'"
+                        :title="assigneeLabel(assignee)"
                         @click="updateAssignee(item, assignee.id)"
                       />
                     </v-list>

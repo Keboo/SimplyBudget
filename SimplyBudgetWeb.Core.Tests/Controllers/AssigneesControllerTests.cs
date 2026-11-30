@@ -20,7 +20,7 @@ public class AssigneesControllerTests
         {
             context.PendingExpenseAssignees.AddRange(
                 new PendingExpenseAssignee { Name = "Zoe", ObjectId = "zoe-oid" },
-                new PendingExpenseAssignee { Name = "Alice", ObjectId = "alice-oid" });
+                new PendingExpenseAssignee { Name = "Alice", ObjectId = "alice-oid", Email = "alice@example.test" });
             await context.SaveChangesAsync();
         });
 
@@ -31,7 +31,9 @@ public class AssigneesControllerTests
 
         await Assert.That(result.Length).IsEqualTo(2);
         await Assert.That(result[0].Name).IsEqualTo("Alice");
+        await Assert.That(result[0].Email).IsEqualTo("alice@example.test");
         await Assert.That(result[1].Name).IsEqualTo("Zoe");
+        await Assert.That(result[1].Email).IsNull();
     }
 
     [Test]
