@@ -11,14 +11,11 @@ const authStore = useAuthStore()
 const theme = useTheme()
 const { xs: phone } = useDisplay()
 const moreOpen = ref(false)
-const activityOpen = ref(false)
-const activityActive = computed(() => ['/history', '/pending-expenses'].includes(route.path))
-const moreActive = computed(() => ['/settings', '/import'].includes(route.path))
+const moreActive = computed(() => ['/history', '/settings', '/import'].includes(route.path))
 const taskTitle = computed(() => navItems.find(item => item.to === route.path)?.title ?? 'Simply Budget')
 
 watch(() => route.fullPath, () => {
   moreOpen.value = false
-  activityOpen.value = false
 })
 
 function monthDestination(path: string) {
@@ -90,17 +87,9 @@ function toggleTheme() {
     <v-btn :to="monthDestination('/budget')" :active="route.path === '/budget'" aria-label="Budget">
       <v-icon>mdi-cash-multiple</v-icon><span>Budget</span>
     </v-btn>
-    <v-menu v-model="activityOpen" location="top">
-      <template #activator="{ props }">
-        <v-btn v-bind="props" :active="activityActive" aria-label="Activity">
-          <v-icon>mdi-history</v-icon><span>Activity</span>
-        </v-btn>
-      </template>
-      <v-list aria-label="Activity destinations" color="primary">
-        <v-list-item title="Expenses" :to="monthDestination('/history')" />
-        <v-list-item title="Pending Expenses" :to="monthDestination('/pending-expenses')" />
-      </v-list>
-    </v-menu>
+    <v-btn :to="monthDestination('/pending-expenses')" :active="route.path === '/pending-expenses'" aria-label="Pending Expenses">
+      <v-icon>mdi-receipt-text-clock</v-icon><span class="phone-navigation-label">Pending Expenses</span>
+    </v-btn>
     <v-btn to="/receipts" :active="route.path === '/receipts'" aria-label="Receipts">
       <v-icon>mdi-receipt-text-check</v-icon><span>Receipts</span>
     </v-btn>
@@ -113,6 +102,7 @@ function toggleTheme() {
     <v-card title="More">
       <v-card-text class="text-wrap">{{ authStore.displayName }}</v-card-text>
       <v-list aria-label="More destinations and account" color="primary">
+        <v-list-item :to="monthDestination('/history')" title="Expenses" prepend-icon="mdi-history" />
         <v-list-item to="/settings" title="Settings" prepend-icon="mdi-cog" />
         <v-list-item to="/import" title="Import" prepend-icon="mdi-file-import" />
         <v-list-item :title="isDark ? 'Switch to light mode' : 'Switch to dark mode'" prepend-icon="mdi-theme-light-dark" @click="toggleTheme" />
@@ -145,6 +135,11 @@ function toggleTheme() {
 }
 .phone-navigation :deep(.v-btn--active) {
   color: rgb(var(--v-theme-primary));
+}
+.phone-navigation-label {
+  white-space: normal;
+  line-height: 1;
+  text-align: center;
 }
 .phone-content {
   padding-top: calc(12px + env(safe-area-inset-top));
