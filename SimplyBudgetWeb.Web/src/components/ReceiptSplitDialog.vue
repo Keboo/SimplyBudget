@@ -125,6 +125,21 @@ function assignUnassigned() {
   }
 }
 
+function assignRest() {
+  if (typeof bulkCategoryId.value !== 'number' || differenceCents.value <= 0) return
+  for (const line of lines.value) {
+    if (!line.excluded && typeof line.categoryId !== 'number') line.excluded = true
+  }
+  lines.value.push({
+    id: `manual-${nextManualLineId++}`,
+    description: 'Remaining balance',
+    amount: centsToDollars(differenceCents.value),
+    categoryId: bulkCategoryId.value,
+    taxable: false,
+    excluded: false,
+  })
+}
+
 function addLine() {
   lines.value.push({
     id: `manual-${nextManualLineId++}`,
@@ -188,6 +203,13 @@ function close() {
             @click="assignUnassigned"
           >
             Assign unassigned
+          </v-btn>
+          <v-btn
+            variant="outlined"
+            :disabled="typeof bulkCategoryId !== 'number' || differenceCents <= 0"
+            @click="assignRest"
+          >
+            Assign rest
           </v-btn>
           <v-btn variant="text" prepend-icon="mdi-plus" @click="addLine">Add missing item</v-btn>
         </div>

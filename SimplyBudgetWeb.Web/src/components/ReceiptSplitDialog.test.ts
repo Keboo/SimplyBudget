@@ -125,4 +125,24 @@ describe('ReceiptSplitDialog', () => {
     expect(document.body.querySelector('.v-overlay--active')?.textContent).toContain('Matches pending expense')
     expect(findDialogButton('Apply 1 split')?.disabled).toBe(false)
   })
+
+  it('assigns the entire remaining balance without relying on unassigned prices or tax', async () => {
+    const wrapper = await setup(null)
+    const selectors = [...document.body.querySelectorAll<HTMLSelectElement>('.v-overlay--active select')]
+    await setSelectValue(selectors[1]!, '1')
+    await setSelectValue(selectors[0]!, '2')
+    wrapper.findComponent({ name: 'VRadioGroup' }).vm.$emit('update:modelValue', 'tax-0')
+    await flushPromises()
+
+    findDialogButton('Assign rest')!.click()
+    await flushPromises()
+    expect(document.body.querySelector('.v-overlay--active')?.textContent).toContain('Matches pending expense')
+    expect(findDialogButton('Assign rest')?.disabled).toBe(true)
+    findDialogButton('Apply 2 splits')!.click()
+    await flushPromises()
+    expect(wrapper.emitted('apply')).toEqual([[[
+      { expenseCategoryId: 1, amount: 1050 },
+      { expenseCategoryId: 2, amount: 525 },
+    ]]])
+  })
 })
