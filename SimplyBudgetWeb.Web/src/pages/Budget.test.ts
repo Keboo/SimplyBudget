@@ -194,6 +194,7 @@ describe('budget expense rows', () => {
   it.each([320, 959, 960])('keeps category charts accessible in the compact menu or desktop button at %ipx', async width => {
     vi.stubGlobal('innerWidth', width)
     const wrapper = await setup()
+    expect(wrapper.get('.category-clickable-row').text()).not.toContain('Household food')
     const chartButton = wrapper.find('[aria-label="Open category chart"]')
     expect(chartButton.exists()).toBe(width >= 960)
     mocks.get.mockResolvedValueOnce({
@@ -214,6 +215,7 @@ describe('budget expense rows', () => {
     await flushPromises()
     expect(mocks.get).toHaveBeenLastCalledWith('/api/expense-categories/1/monthly-expenses?month=2026-10-01&months=12')
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Groceries spending (last 12 months)')
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Household food')
     expect(mocks.push).not.toHaveBeenCalled()
   })
 

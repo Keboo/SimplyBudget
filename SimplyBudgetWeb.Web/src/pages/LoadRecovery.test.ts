@@ -9,6 +9,7 @@ import Budget from './Budget.vue'
 import History from './History.vue'
 import PendingExpenses from './PendingExpenses.vue'
 import MonthPickerNav from '@/components/MonthPickerNav.vue'
+import CategorySelector from '@/components/CategorySelector.vue'
 
 const api = vi.hoisted(() => ({ get: vi.fn() }))
 vi.mock('@/services/apiClient', () => ({ apiClient: api }))
@@ -27,6 +28,24 @@ const cases = [
   { component: History, path: '/api/history', label: 'expenses', response: [{ id: 1, date: '2026-10-01', description: 'Synthetic groceries', isTransfer: false, details: [{ id: 1, expenseCategoryId: 1, categoryName: 'Food', amount: -100 }] }], content: 'Synthetic groceries', empty: 'No transactions for this month' },
   { component: PendingExpenses, path: '/api/pending-expenses', label: 'pending expenses', response: [{ id: 1, date: '2026-10-01', description: 'Synthetic groceries', amount: 100, isDebit: true, assigneeId: null }], content: 'Synthetic groceries', empty: 'No pending expenses for this month' },
 ]
+
+it('shows the selected category description in its history and hides it when cleared', async () => {
+  api.get.mockImplementation(async (url: string) => url === '/api/expense-categories'
+    ? [{ ...category, description: 'Food for the household' }]
+    : [])
+  const wrapper = mount(History, {
+    attachTo: document.body,
+    global: { plugins: [createPinia(), createVuetify({ components, directives })], stubs: { RouterLink: true, AddTransactionDialog: true, AddRuleDialog: true } },
+  })
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('Food for the household')
+  wrapper.findComponent(CategorySelector).vm.$emit('update:modelValue', 1)
+  await flushPromises()
+  expect(wrapper.text()).toContain('Food for the household')
+  wrapper.findComponent(CategorySelector).vm.$emit('update:modelValue', null)
+  await flushPromises()
+  expect(wrapper.text()).not.toContain('Food for the household')
+})
 describe.each(cases)('$label recovery surface', entry => {
   it('does not render failure as empty and retries into a successful result', async () => {
     let fail = true
