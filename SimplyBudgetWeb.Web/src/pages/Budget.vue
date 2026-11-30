@@ -321,7 +321,7 @@ function openCategoryHistory(category: BudgetCategoryDto) {
               <v-list-item
                 v-for="cat in group.items"
                 :key="cat.id"
-                class="border-b category-clickable-row"
+                class="border-b category-clickable-row py-3"
                 @click="openCategoryHistory(cat)"
               >
                 <div class="budget-category-content">
