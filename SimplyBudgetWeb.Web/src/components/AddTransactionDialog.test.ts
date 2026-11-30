@@ -38,6 +38,21 @@ async function save() {
 }
 
 describe('adaptive transaction editor', () => {
+  it('orders amount and calculator before category and delete', async () => {
+    const wrapper = await editor()
+    wrapper.findAllComponents(CategorySelector)[0]!.vm.$emit('update:modelValue', 1)
+    await wrapper.findAllComponents(AmountField)[0]!.get('input').setValue('12.34')
+    await wrapper.findAllComponents(AmountField)[0]!.get('input').trigger('blur')
+    await flushPromises()
+    const row = document.querySelectorAll('.allocation-line')[1]!
+    const amount = row.querySelector('.amount-field')!
+    const category = row.querySelector('.category-field')!
+    const remove = row.querySelector('[aria-label="Remove line"]')!
+    expect(amount.querySelector('[aria-label="Open amount calculator"]')).not.toBeNull()
+    expect(amount.compareDocumentPosition(category) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(category.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('keeps split categories and committed amounts in the expense request', async () => {
     const wrapper = await editor()
     wrapper.findAllComponents(CategorySelector)[0]!.vm.$emit('update:modelValue', 1)

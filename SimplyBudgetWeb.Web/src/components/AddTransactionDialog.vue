@@ -304,6 +304,16 @@ async function submit() {
           <template v-if="tab === 'transaction'">
             <span class="text-subtitle-2">Items</span>
             <div v-for="(item, index) in lines" :key="index" class="allocation-line d-flex align-center ga-1">
+              <div class="amount-field d-flex align-center ga-1">
+                <AmountField v-model="item.amount" />
+                <v-btn
+                  icon="mdi-calculator"
+                  size="small"
+                  variant="text"
+                  aria-label="Open amount calculator"
+                  @click="openCalculator(index)"
+                />
+              </div>
               <CategorySelector
                 label="Category"
                 :categories="props.categories"
@@ -315,16 +325,6 @@ async function submit() {
               <span v-if="phone && isValidCategoryId(item.expenseCategoryId)" class="selected-category text-body-2">
                 {{ props.categories.find(category => category.id === item.expenseCategoryId)?.name }}
               </span>
-              <div class="amount-field d-flex align-center ga-1">
-                <AmountField v-model="item.amount" />
-                <v-btn
-                  icon="mdi-calculator"
-                  size="small"
-                  variant="text"
-                  aria-label="Open amount calculator"
-                  @click="openCalculator(index)"
-                />
-              </div>
               <v-btn
                 v-if="lines.length > 1"
                 icon="mdi-delete"
@@ -490,6 +490,7 @@ async function submit() {
     min-width: 0;
   }
   .amount-field {
+    grid-column: 1 / -1;
     min-width: 0;
   }
   .amount-field :deep(.v-input) {
