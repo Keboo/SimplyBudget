@@ -638,6 +638,13 @@ describe('Receipts page', () => {
     return wrapper
   }
 
+  it('orders conversion amount and calculator before category and delete', async () => {
+    await conversionDialog()
+    const row = document.querySelector('.allocation-line')!
+    expect(row.querySelector('.amount-field [aria-label="Open amount calculator"]')).not.toBeNull()
+    expect(row.querySelector('.amount-field')!.compareDocumentPosition(row.querySelector('.category-field')!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
   it('selects and removes one receipt without changing the editable expense fields', async () => {
     api.get.mockResolvedValue([receipt(), receipt(), receipt({ id: 2, isLinked: true })])
     const wrapper = await conversionDialog()

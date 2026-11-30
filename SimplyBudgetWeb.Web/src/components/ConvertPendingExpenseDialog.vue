@@ -534,14 +534,6 @@ async function saveNote() {
               </v-btn>
             </div>
             <div v-for="(item, index) in lines" :key="index" class="allocation-line d-flex align-center ga-1">
-              <CategorySelector
-                label="Category"
-                :categories="sortedCategories"
-                v-model="item.expenseCategoryId"
-                :error="item.expenseCategoryId !== null && !isValidCategoryId(item.expenseCategoryId)"
-                :allow-custom="true"
-                class="category-field"
-              />
               <div class="amount-field d-flex align-center ga-1">
                 <AmountField v-model="item.amount" />
                 <v-btn
@@ -552,6 +544,14 @@ async function saveNote() {
                   @click="openCalculator(index)"
                 />
               </div>
+              <CategorySelector
+                label="Category"
+                :categories="sortedCategories"
+                v-model="item.expenseCategoryId"
+                :error="item.expenseCategoryId !== null && !isValidCategoryId(item.expenseCategoryId)"
+                :allow-custom="true"
+                class="category-field"
+              />
               <v-btn
                 v-if="lines.length > 1"
                 icon="mdi-delete"
