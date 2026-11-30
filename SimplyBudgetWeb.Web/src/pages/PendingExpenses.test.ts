@@ -18,7 +18,10 @@ beforeEach(() => {
   vi.stubGlobal('visualViewport', { addEventListener: vi.fn(), removeEventListener: vi.fn(), width: 390, height: 844, offsetTop: 0, offsetLeft: 0 })
   api.get.mockReset().mockImplementation(async (url: string) => {
     if (url.startsWith('/api/pending-expenses?')) return [{ ...item }]
-    if (url === '/api/assignees') return [{ id: 1, name: item.assigneeName }]
+    if (url === '/api/assignees') return [
+      { id: 1, name: item.assigneeName, email: 'alex@example.test' },
+      { id: 2, name: 'Other', email: null },
+    ]
     if (url === '/api/pending-expenses/7') return { ...item, version: 'refreshed-version' }
     return []
   })
@@ -45,6 +48,19 @@ async function click(text: string) {
   await flushPromises()
 }
 describe('phone pending review', () => {
+  it('shows emails in the assignee filter and assignment menu, with a fallback for missing email', async () => {
+    const wrapper = await setup()
+    const select = wrapper.findComponent({ name: 'VSelect' })
+    expect(select.props('items')).toEqual([
+      { id: null, label: 'All' },
+      { id: 1, label: `${item.assigneeName} (alex@example.test)` },
+      { id: 2, label: 'Other' },
+    ])
+    await click(`Assigned to: ${item.assigneeName}`)
+    expect(document.body.textContent).toContain(`${item.assigneeName} (alex@example.test)`)
+    expect(document.body.textContent).toContain('Other')
+  })
+
   it('opens explicit review and unassigns through a separate action while retaining version and notes', async () => {
     const wrapper = await setup()
     await click('Review / Apply')

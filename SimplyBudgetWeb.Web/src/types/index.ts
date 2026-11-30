@@ -127,6 +127,7 @@ export interface ImportItemDto {
 export interface AssigneeDto {
   id: number
   name: string | null
+  email: string | null
 }
 
 export interface CurrentUserDto {
