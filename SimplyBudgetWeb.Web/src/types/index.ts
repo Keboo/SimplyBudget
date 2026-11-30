@@ -1,4 +1,4 @@
-// All amounts are integer cents (divide by 100 for display)
+// All amounts are cents (divide by 100 for display); spending averages may include fractional cents.
 
 export interface BudgetCategoryDto {
   id: number
@@ -45,6 +45,8 @@ export interface ExpenseCategoryDto {
 export interface ExpenseCategoryMonthlyExpensePointDto {
   month: string
   amount: number
+  budgetedAmount: number
+  budgetedPercentage: number
 }
 
 export interface ExpenseCategoryMonthlyExpensesDto {
@@ -64,12 +66,19 @@ export interface AccountDto {
   currentAmount: number
 }
 
+export interface AccountBalanceSnapshotDto {
+  id: number
+  name: string | null
+  currentAmount: number
+}
+
 export interface HistoryItemDto {
   id: number
   date: string
   description: string | null
   notes: string | null
   isTransfer: boolean
+  receipt: ReceiptDto | null
   details: HistoryDetailDto[]
 }
 
@@ -118,6 +127,7 @@ export interface ImportItemDto {
 export interface AssigneeDto {
   id: number
   name: string | null
+  email: string | null
 }
 
 export interface CurrentUserDto {
@@ -172,6 +182,53 @@ export interface ConvertPendingExpenseRequest {
   version: string
   ignoreBudget: boolean
   notes: string | null
+  receiptId: number | null
+}
+
+export interface ReceiptLineItemDto {
+  id: number
+  description: string
+  amountCents: number
+}
+
+export interface ReceiptImagePoint {
+  x: number
+  y: number
+}
+
+export interface ReceiptImageGeometry {
+  version: 1
+  corners: [ReceiptImagePoint, ReceiptImagePoint, ReceiptImagePoint, ReceiptImagePoint]
+}
+
+export interface ReceiptDto {
+  imageGeometry?: ReceiptImageGeometry | null
+  description: string | null
+  id: number
+  isLinked: boolean
+  merchantName: string | null
+  transactionDate: string | null
+  totalAmountCents: number | null
+  notes: string | null
+  processingStatus: string
+  processingMessage: string | null
+  fileName: string
+  uploadedAtUtc: string
+  lineItems: ReceiptLineItemDto[]
+}
+
+export interface ReceiptUpdateRequest {
+  imageGeometry?: ReceiptImageGeometry | null
+  updateImageGeometry?: boolean
+  description: string | null
+  merchantName: string | null
+  transactionDate: string | null
+  totalAmountCents: number | null
+  notes: string | null
+  lineItems: Array<{
+    description: string
+    amountCents: number
+  }>
 }
 
 export interface TransactionItemRequest {

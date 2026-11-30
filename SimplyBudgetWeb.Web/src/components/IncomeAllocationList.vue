@@ -52,11 +52,6 @@ function amountCentsFor(categoryId: number): number {
   return dollarsToCents(amountFor(categoryId))
 }
 
-function currentAmountFor(category: ExpenseCategoryDto): number {
-  if (category.usePercentage) return amountCentsFor(category.id)
-  return remainingBudgetByCategory.value[category.id]?.currentAmount ?? 0
-}
-
 function remainingBudgetFor(category: ExpenseCategoryDto): number {
   return remainingBudgetByCategory.value[category.id]?.remainingAmount ?? 0
 }
@@ -65,6 +60,12 @@ function maxSuggestedAmountFor(category: ExpenseCategoryDto): number {
   const budgetRemaining = remainingBudgetFor(category)
   const availableToAllocate = remainingCents.value + amountCentsFor(category.id)
   return Math.max(0, Math.min(budgetRemaining, availableToAllocate))
+}
+
+function negativeBalanceSuggestionFor(category: ExpenseCategoryDto): number {
+  const amountToCover = -Math.min(0, category.currentBalance)
+  const availableToAllocate = remainingCents.value + amountCentsFor(category.id)
+  return Math.max(0, Math.min(amountToCover, availableToAllocate))
 }
 
 function percentageAmountFor(category: ExpenseCategoryDto): number {
@@ -99,6 +100,12 @@ function applyRemainingBudget(category: ExpenseCategoryDto) {
   setAmount(category.id, centsToDollars(amount))
 }
 
+function applyNegativeBalanceSuggestion(category: ExpenseCategoryDto) {
+  const amount = negativeBalanceSuggestionFor(category)
+  if (amount <= 0) return
+  setAmount(category.id, centsToDollars(amount))
+}
+
 function applyPercentage(category: ExpenseCategoryDto) {
   setAmount(category.id, centsToDollars(percentageAmountFor(category)))
 }
@@ -125,7 +132,7 @@ function applyPercentage(category: ExpenseCategoryDto) {
           </span>
         </div>
         <div class="text-caption text-medium-emphasis">
-          Current: {{ formatCents(currentAmountFor(category)) }} &middot; Remaining:
+          Current: <span :class="{ 'text-error': category.currentBalance < 0 }">{{ formatCents(category.currentBalance) }}</span> &middot; Remaining:
           <template v-if="category.usePercentage">
             <a href="#" class="allocation-link" @click.prevent="applyPercentage(category)">
               {{ category.budgetedPercentage }}%
@@ -145,8 +152,24 @@ function applyPercentage(category: ExpenseCategoryDto) {
             </span>
           </template>
         </div>
+        <div v-if="category.currentBalance < 0 && negativeBalanceSuggestionFor(category) >= remainingBudgetFor(category)" class="text-caption text-warning">
+          Suggested allocation:
+          <a
+            v-if="negativeBalanceSuggestionFor(category) > 0"
+            href="#"
+            class="allocation-link"
+            :aria-label="`Allocate ${formatCents(negativeBalanceSuggestionFor(category))} toward the negative balance for ${category.name}`"
+            @click.prevent="applyNegativeBalanceSuggestion(category)"
+          >
+            {{ formatCents(negativeBalanceSuggestionFor(category)) }}
+          </a>
+          <span v-else>
+            {{ totalCents > 0 ? 'No income remains to allocate.' : 'Enter an income amount to see a suggestion.' }}
+          </span>
+        </div>
       </div>
       <AmountField
+        :label="`Amount for ${category.name} ($)`"
         :model-value="amountFor(category.id)"
         @update:model-value="(val: string) => setAmount(category.id, val)"
         class="amount-field"
@@ -175,5 +198,26 @@ function applyPercentage(category: ExpenseCategoryDto) {
 .allocation-link-disabled {
   text-decoration: underline;
   opacity: 0.5;
+}
+
+@media (max-width: 599px) {
+  .income-allocation-row {
+    flex-direction: column;
+    align-items: stretch !important;
+    gap: 12px !important;
+    padding-block: 12px;
+    border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
+  .category-info, .amount-field {
+    flex: none;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .allocation-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    min-width: 44px;
+  }
 }
 </style>

@@ -36,6 +36,42 @@ This template uses a `global.json` file to specify the required .NET SDK version
 
 ## Key Features
 
+### Category actions and transfers
+
+Expense categories open in an edit dialog from Settings or the Budget page's right-side
+category actions menu (⋮). Choose **Create transfer** in that menu to select the category
+as the destination. A negative balance prefills the positive amount needed to cover it;
+zero or positive balances leave the amount blank. Choose a different source category and
+review the amount before selecting **Save**; opening the dialog never posts a transfer.
+
+On screens narrower than 960px, budget rows use a compact three-column summary for
+Budget, Allocated, and Spent instead of wrapping chips. Balance stays beside the category
+name, and **Open category chart** is available in the category actions menu (⋮).
+Desktop rows retain their chips and dedicated chart button.
+
+### Budget spending averages
+
+Budget spending averages cover 3, 6, or 12 calendar months ending with the selected month
+(including that month), matching the category spending graph. Months without spending count as
+zero; transfers, credits, and items marked Ignore Budget are excluded. Averages retain fractional
+cents until currency formatting. On the Budget page they are hidden by default; select the
+averages icon button beside a category's amounts to show them inline.
+
+### Historical category budgets
+
+The category spending graph uses the fixed budget applicable to each calendar month,
+drawn as steps rather than interpolated changes. Budget edits take effect at the start
+of the current month in the application's local time zone; the last edit within a month
+wins, including changes to zero. Earlier months keep their previous budgets, even when
+they have no spending. Percentage-budget periods appear in month tooltips, not as dollar
+lines. Current budget and allocation behavior elsewhere is unchanged.
+
+Existing categories without history use their existing budget as an undated baseline;
+the first actual budget edit preserves that baseline and starts monthly history. Renames
+and unchanged saves do not create history. History is included in data exports/imports
+(format 3); older exports remain supported. Apply the new database migration before
+deploying the updated application (both SQL Server web and SQLite shared migrations are included).
+
 ### Progressive Web App (PWA) Support
 Both the SimplyBudgetWeb.Web includes full PWA support with:
 - Service worker for offline functionality
@@ -47,7 +83,7 @@ Both the SimplyBudgetWeb.Web includes full PWA support with:
 The Vue frontend uses `vite-plugin-pwa` with Workbox for advanced caching strategies. 
 
 Features include:
-- Automatic service worker registration and updates
+- Automatic service worker registration and updates; newly detected versions reload open tabs without an update toast (unsaved form edits may be lost)
 - Static asset precaching with Workbox
 - Runtime caching for images and Google Fonts
 - App Shell pattern for SPA navigation
@@ -89,8 +125,11 @@ Shared, existing infrastructure (referenced via Terraform data sources, not mana
 SimplyBudget-specific infrastructure (managed by this Terraform config):
 - Resource Group: `SimplyBudget` (`westus2`, configurable via `app_resource_group_name`/`location` in
   `Infra/variables.tf`)
-- Managed identity, backend Container App, Application Insights, and the Azure Static Web App all live
-  in this resource group
+- Managed identity, backend Container App, Application Insights, Azure Static Web App, private receipt
+  Blob Storage, and Azure AI Document Intelligence (Foundry tool) all live in this resource group
+- Receipt images are stored in a private container. The backend managed identity receives
+  `Storage Blob Data Contributor` and `Cognitive Services User`; receipt analysis uses the
+  `prebuilt-receipt` Document Intelligence model.
 - Frontend hosting is provisioned as an Azure Static Web App, and backend CORS allows that origin
 - Frontend production builds use Terraform's `backend_url` output
 
@@ -108,6 +147,75 @@ Apply infrastructure changes:
 terraform -chdir=Infra plan
 terraform -chdir=Infra apply -auto-approve
 ```
+
+For local receipt uploads, configure the backend with a storage account URI, container name, and
+Document Intelligence endpoint. The local developer identity (for example, the identity used by
+`az login`) needs the same two data-plane roles:
+
+```powershell
+$env:Receipts__StorageAccountUri = "https://<storage-account>.blob.core.windows.net/"
+$env:Receipts__StorageContainer = "receipts"
+$env:Receipts__DocumentIntelligenceEndpoint = "https://<document-intelligence>.cognitiveservices.azure.com/"
+$env:Receipts__FoundryEndpoint = "https://<foundry-resource>.openai.azure.com/"
+$env:Receipts__FoundryCornerDeployment = "gpt-6-luna"
+aspire run
+```
+
+Receipt photos are cropped automatically: when a photo is selected, the browser sends an
+EXIF-oriented, downscaled copy to `POST /api/receipts/detect-corners`, which asks a vision model
+deployed in Microsoft Foundry (`Receipts:FoundryEndpoint` + `Receipts:FoundryCornerDeployment`,
+Terraform default `gpt-6-luna` on DataZoneStandard in eastus2; override `receipt_foundry_location` /
+`receipt_corner_model_*` if your subscription has quota elsewhere) for the approximate receipt corners and which way its header faces.
+The model only returns coordinates; the browser then snaps them to the paper edges it finds in the
+pixels (a bright receipt on a darker background, keeping the model's outline when the edges are
+unclear) and crops and perspective-corrects the original pixels with those corners.
+The untouched original is always uploaded alongside the corners. Capture saves automatically
+without a separate upload or review step. If Foundry is not configured, no receipt is found, or
+flattening fails, the original photo is saved instead. Select **Edit receipt** and **Adjust image**
+to change corners or use the original, then **Save corrections** to persist the change.
+The app identity (or your local
+developer identity) needs the **Cognitive Services OpenAI User** role on the Foundry resource.
+
+Receipt photos are perspective-corrected in the browser before upload. The detected merchant,
+transaction date, total, and available line items can be edited on the Receipts page. Suggested
+conversion matches have an exact total and a date within five days; these are suggestions, not
+requirements for attaching a receipt.
+
+The Receipts page opens to **Pending** (unattached) receipts; **Categorized** holds receipts already
+attached to expenses. Upload JPEG, PNG, or WebP images up to 15 MB (PDF upload is not supported).
+After capture, only an unrecognized date or total prompts for input; recognized fields and optional
+merchant/line-item details need no confirmation. **Later** keeps the saved photo for completion
+later. Receipt details are read-only until **Edit receipt** is selected; **Save corrections** persists
+edits. Unsaved drafts survive switching receipts or refreshing the list, but not leaving the page
+or reloading the browser. Possible duplicates are kept with a non-blocking warning, not a prompt.
+
+Before **Take a photo** or **Choose file**, enter an optional description (up to 500 characters).
+It is saved with the receipt, even if extraction fails, and cleared from capture after a successful
+upload. Failed uploads retain it for retry. Change it later under **Edit receipt**.
+Apply the `AddReceiptDescription` database migration before deploying this update.
+
+When processing a pending debit, the compact **Receipt (optional)** section is collapsed by default
+when there are no matches and opens automatically when suggestions are found. Expand it to
+select one suggested receipt, **Browse all pending receipts**
+to choose one with incorrect or missing AI details, or select **No receipt**. Previewing or
+attaching a receipt pre-fills the expense description from its saved description, unless you have
+already edited the expense description. Switching receipts updates that default; **No receipt**
+restores the bank description. Receipts without a description also use the bank description.
+Your edits always take priority. Date, notes, and category amounts are unchanged.
+After conversion, **View receipt** in Expenses opens the original document. Receipt previews show
+loading/error/retry states and offer an **Open original receipt** link (including for existing PDFs).
+Deleting any receipt requires confirmation and permanently deletes its original image, receipt,
+and attachment links. For categorized receipts, all expense data (amounts, categories, descriptions)
+is kept. Missing receipts return 404; receipts still processing return 409. A storage failure returns
+503 and keeps the receipt and its links for retry. Deleting an expense instead returns its receipt
+to Pending.
+
+If an upload succeeds but automatic extraction fails with `401 PermissionDenied`, check the
+backend managed identity's role on the Document Intelligence resource. `Cognitive Services Data
+Reader` cannot perform `Microsoft.CognitiveServices/accounts/FormRecognizer/documentmodels:analyze/action`;
+the resource-scoped `Cognitive Services User` assignment in `Infra/prod/receipts.tf` permits analysis.
+Apply the Terraform change and allow time for Azure RBAC propagation before uploading again.
+The original image remains saved for manual review when extraction fails.
 
 ## Deployment
 Deployment is handled with the [Azure Development CLI (azd)](https://learn.microsoft.com/azure/developer/azure-developer-cli/?WT.mc_id=DT-MVP-5003472).
@@ -182,5 +290,3 @@ of hostnames (Terraform sets `AllowedOrigins__0`/`AllowedOrigins__1` env
 vars on the backend Container App in `Infra/prod/main.tf`) — an origin
 missing from this list results in a CORS "missing allowed origin" error
 in the browser instead.
-
-

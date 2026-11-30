@@ -1,16 +1,23 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+
 using SimplyBudgetShared.Data;
 using SimplyBudgetShared.Utilities;
+
 using SimplyBudgetWeb.Data;
+using SimplyBudgetWeb.Services;
 using SimplyBudgetWeb.Utilities;
 
 namespace SimplyBudgetWeb.Controllers;
 
 [ApiController]
 [Route("api/expense-categories")]
-public class ExpenseCategoriesController(BudgetWebContext context) : ControllerBase
+public class ExpenseCategoriesController(
+    BudgetWebContext context,
+    IBudgetMonthDataCache? budgetMonthDataCache = null) : ControllerBase
 {
+    private readonly IBudgetMonthDataCache monthDataCache = budgetMonthDataCache ?? NullBudgetMonthDataCache.Instance;
+
     [HttpGet]
     public async Task<ExpenseCategoryDto[]> GetAll(
         [FromQuery] bool includeHidden = false,
@@ -93,47 +100,23 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
         var category = await context.ExpenseCategories.FindAsync(id);
         if (category is null) return NotFound();
 
-        var monthDate = (month ?? DateTime.Today).StartOfMonth();
-        var rangeStart = monthDate.AddMonths(-(months - 1)).StartOfMonth();
-        var rangeEnd = monthDate.EndOfMonth();
+        var history = await CategorySpendingHistory.GetMonthlyExpenses(
+            context, id, month ?? DateTime.Today, months);
 
-        var transferItemIds = await context.ExpenseCategoryItems
-            .Where(x => x.Date >= rangeStart && x.Date <= rangeEnd)
-            .Where(x => x.Details!.Count == 2 && x.Details.Sum(d => d.Amount) == 0)
-            .Select(x => x.ID)
-            .ToListAsync();
-
-        var monthlyExpenses = await context.ExpenseCategoryItemDetails
+        var budgets = await context.ExpenseCategoryBudgets
             .Where(x => x.ExpenseCategoryId == id)
-            .Where(x => !x.IgnoreBudget && x.Amount < 0)
-            .Where(x => x.ExpenseCategoryItem!.Date >= rangeStart && x.ExpenseCategoryItem.Date <= rangeEnd)
-            .Where(x => !transferItemIds.Contains(x.ExpenseCategoryItemId))
-            .GroupBy(x => new
-            {
-                x.ExpenseCategoryItem!.Date.Year,
-                x.ExpenseCategoryItem.Date.Month,
-            })
-            .Select(g => new
-            {
-                g.Key.Year,
-                g.Key.Month,
-                Amount = g.Sum(x => -x.Amount),
-            })
+            .OrderBy(x => x.EffectiveMonth)
             .ToListAsync();
-
-        var monthlyTotals = monthlyExpenses.ToDictionary(
-            x => new DateTime(x.Year, x.Month, 1),
-            x => x.Amount);
-
-        var history = Enumerable.Range(0, months)
-            .Select(offset =>
+        history = history.Select(point =>
+        {
+            var applicable = budgets.LastOrDefault(x =>
+                x.EffectiveMonth <= DateTime.ParseExact(point.Month, "yyyy-MM", System.Globalization.CultureInfo.InvariantCulture));
+            return point with
             {
-                var date = rangeStart.AddMonths(offset);
-                return new ExpenseCategoryMonthlyExpensePointDto(
-                    Month: date.ToString("yyyy-MM"),
-                    Amount: monthlyTotals.GetValueOrDefault(date, 0));
-            })
-            .ToArray();
+                BudgetedAmount = applicable?.BudgetedAmount ?? category.BudgetedAmount,
+                BudgetedPercentage = applicable?.BudgetedPercentage ?? category.BudgetedPercentage,
+            };
+        }).ToArray();
 
         return new ExpenseCategoryMonthlyExpensesDto(
             ExpenseCategoryId: category.ID,
@@ -168,12 +151,16 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
         };
         context.ExpenseCategories.Add(category);
         await context.SaveChangesAsync();
+        monthDataCache.InvalidateAllMonths();
         return CreatedAtAction(nameof(GetById), new { id = category.ID }, ToDto(category, hasItems: false));
     }
 
     [HttpPut("{id}")]
     public async Task<ActionResult<ExpenseCategoryDto>> Update(int id, [FromBody] ExpenseCategoryRequest request)
     {
+        if (Validate(request) is { } validationError)
+            return BadRequest(validationError);
+
         var category = await context.ExpenseCategories.FindAsync(id);
         if (category is null) return NotFound();
 
@@ -186,6 +173,7 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
         category.AccountID = request.AccountId;
 
         await context.SaveChangesAsync();
+        monthDataCache.InvalidateAllMonths();
         return ToDto(category, await context.HasItemsAsync(category));
     }
 
@@ -201,6 +189,7 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
 
         category.IsHidden = true;
         await context.SaveChangesAsync();
+        monthDataCache.InvalidateAllMonths();
         return ToDto(category, await context.HasItemsAsync(category));
     }
 
@@ -212,6 +201,7 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
 
         category.IsHidden = false;
         await context.SaveChangesAsync();
+        monthDataCache.InvalidateAllMonths();
         return ToDto(category, await context.HasItemsAsync(category));
     }
 
@@ -230,6 +220,7 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
 
         context.ExpenseCategories.Remove(category);
         await context.SaveChangesAsync();
+        monthDataCache.InvalidateAllMonths();
         return NoContent();
     }
 
@@ -251,10 +242,14 @@ public class ExpenseCategoriesController(BudgetWebContext context) : ControllerB
         if (request.BudgetedAmount > 0 && request.BudgetedPercentage > 0)
             return "A category cannot use both a budgeted amount and a budgeted percentage.";
 
+        if (request.Cap is < 0)
+            return "Cap must be 0 or greater.";
+
         return null;
     }
 
-    private async Task<HashSet<int>> GetIdsWithItemsAsync(IEnumerable<int> categoryIds)    {
+    private async Task<HashSet<int>> GetIdsWithItemsAsync(IEnumerable<int> categoryIds)
+    {
         var ids = categoryIds.ToList();
         if (ids.Count == 0) return [];
 
@@ -318,7 +313,9 @@ public record ExpenseCategoryMonthlyExpensesDto(
 
 public record ExpenseCategoryMonthlyExpensePointDto(
     string Month,
-    int Amount
+    int Amount,
+    int BudgetedAmount = 0,
+    int BudgetedPercentage = 0
 );
 
 public record RemainingBudgetDto(

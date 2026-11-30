@@ -19,7 +19,7 @@ defaults:
     shell: pwsh
 
 env:
-  DOTNET_VERSION: '10.0.x'
+  DOTNET_VERSION: '11.0.x'
   NODE_VERSION: '22.x'
   FRONTEND_PROJECT_PATH: 'SimplyBudgetWeb.Web'
   WEB_SOLUTION_PATH: 'SimplyBudgetWeb.slnx'
@@ -91,6 +91,11 @@ jobs:
         working-directory: ${{ env.FRONTEND_PROJECT_PATH }}
         run: pnpm run lint
 
+      - name: Test frontend
+        if: needs.changes.outputs.app == 'true'
+        working-directory: ${{ env.FRONTEND_PROJECT_PATH }}
+        run: pnpm run test
+
       - name: Build frontend
         if: needs.changes.outputs.app == 'true'
         working-directory: ${{ env.FRONTEND_PROJECT_PATH }}
@@ -131,14 +136,14 @@ jobs:
         run: dotnet publish ${{ env.BACKEND_PROJECT_PATH }} --configuration Release --no-build
 
       - name: Build Database Bundle
-        if: needs.changes.outputs.app == 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && github.ref == 'refs/heads/main'
+        if: needs.changes.outputs.app == 'true'
         run: |
           dotnet ef migrations bundle `
             --self-contained `
             --no-build `
             --configuration Release `
             --project SimplyBudgetWeb.Data/SimplyBudgetWeb.Data.csproj `
-            --startup-project .\SimplyBudgetWeb.AppHost\SimplyBudgetWeb.AppHost.csproj `
+            --startup-project SimplyBudgetWeb.AppHost/SimplyBudgetWeb.AppHost.csproj `
             --output efbundle
 
       - name: Azure Login
@@ -195,7 +200,7 @@ jobs:
       # Keep this tag in sync with the Microsoft.Playwright version pinned in
       # Directory.Packages.props - the image bakes in matching browsers, so a
       # version mismatch breaks Playwright.
-      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright/dotnet:v1.62.0-noble
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright/dotnet:v1.64.1-noble
       UI_TESTS_CONTAINER: ui-tests-runner
     defaults:
       run:
@@ -259,6 +264,19 @@ jobs:
             apt-get install -y --no-install-recommends nodejs
             npm install -g pnpm@10
             rm -rf /var/lib/apt/lists/*
+          '
+
+      # The matching Playwright image still ships the .NET 10 SDK. Install .NET 11
+      # alongside it rather than changing the browser versions or their OS dependencies.
+      - name: Install .NET SDK
+        if: needs.changes.outputs.app == 'true'
+        run: |
+          docker exec -e DOTNET_CHANNEL="${DOTNET_VERSION%.x}" "$UI_TESTS_CONTAINER" bash -c '
+            set -e
+            curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh
+            bash /tmp/dotnet-install.sh --channel "$DOTNET_CHANNEL" --install-dir /usr/share/dotnet --no-path
+            rm /tmp/dotnet-install.sh
+            dotnet --version
           '
 
       - name: Restore .NET dependencies
@@ -482,6 +500,24 @@ jobs:
     environment: production
     steps:
       - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: ${{ env.DOTNET_VERSION }}
+          global-json-file: global.json
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: 'pnpm'
+          cache-dependency-path: ${{ env.FRONTEND_PROJECT_PATH }}/pnpm-lock.yaml
 
       - name: Azure Login
         uses: azure/login@v3

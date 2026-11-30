@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { useDisplay } from 'vuetify'
 import { apiClient } from '@/services/apiClient'
 import { useSnackbarStore } from '@/stores/snackbar'
 import type {
@@ -17,14 +18,17 @@ import AmountField from '@/components/AmountField.vue'
 const props = defineProps<{
   modelValue: boolean
   categories: ExpenseCategoryDto[]
+  transferDefaults?: { toCategoryId: number; amount?: number }
 }>()
 
 const emit = defineEmits<{
   'update:modelValue': [value: boolean]
   success: []
+  closed: []
 }>()
 
 const snackbar = useSnackbarStore()
+const { xs: phone } = useDisplay()
 
 interface LineItem {
   expenseCategoryId: number | string | null
@@ -68,6 +72,16 @@ function resetForm() {
   tab.value = 'transaction'
 }
 
+watch(() => [props.modelValue, props.transferDefaults] as const, ([open, defaults]) => {
+  if (!open) return
+  resetForm()
+  if (defaults) {
+    tab.value = 'transfer'
+    toCategoryId.value = defaults.toCategoryId
+    transferAmount.value = defaults.amount && defaults.amount > 0 ? centsToDollars(defaults.amount) : ''
+  }
+}, { immediate: true })
+
 function close() {
   closeCalculator()
   resetForm()
@@ -108,6 +122,14 @@ const incomeRemainingCents = computed(() => incomeTotalCents.value - incomeAlloc
 
 const canSubmitIncome = computed(() =>
   incomeTotalCents.value > 0 && incomeRemainingCents.value === 0,
+)
+
+const canSubmitTransfer = computed(() =>
+  Number.isFinite(dollarsToCents(transferAmount.value))
+  && dollarsToCents(transferAmount.value) > 0
+  && isValidCategoryId(fromCategoryId.value)
+  && isValidCategoryId(toCategoryId.value)
+  && fromCategoryId.value !== toCategoryId.value,
 )
 
 const dateAsMonth = computed(() => parseLocalDate(date.value))
@@ -192,6 +214,7 @@ function applyCalculator() {
 }
 
 async function submit() {
+  if (submitting.value) return
   submitting.value = true
   try {
     const normalizedNotes = notes.value.trim().length > 0 ? notes.value.trim() : null
@@ -227,6 +250,7 @@ async function submit() {
       await apiClient.post('/api/transactions/income', payload)
       snackbar.enqueueSnackbar('Income added', { variant: 'success' })
     } else {
+      if (!canSubmitTransfer.value) return
       const payload: TransferRequest = {
         description: description.value,
         date: date.value,
@@ -248,11 +272,19 @@ async function submit() {
 </script>
 
 <template>
-  <v-dialog :model-value="props.modelValue" max-width="600" @update:model-value="(val: boolean) => !val && close()">
-    <v-card>
+  <v-dialog :model-value="props.modelValue" :fullscreen="phone" max-width="600" @update:model-value="(val: boolean) => !val && close()" @after-leave="emit('closed')">
+    <v-card class="transaction-editor">
       <v-card-title>Add Transaction</v-card-title>
       <v-card-text class="dialog-scroll-area">
-        <v-tabs v-model="tab" class="mb-4">
+        <v-select
+          v-if="phone"
+          v-model="tab"
+          label="Transaction type"
+          :items="[{ title: 'Expense', value: 'transaction' }, { title: 'Income', value: 'income' }, { title: 'Transfer', value: 'transfer' }]"
+          hide-details
+          class="mb-4"
+        />
+        <v-tabs v-else v-model="tab" class="mb-4">
           <v-tab value="transaction">Transaction</v-tab>
           <v-tab value="income">Income</v-tab>
           <v-tab value="transfer">Transfer</v-tab>
@@ -272,14 +304,6 @@ async function submit() {
           <template v-if="tab === 'transaction'">
             <span class="text-subtitle-2">Items</span>
             <div v-for="(item, index) in lines" :key="index" class="allocation-line d-flex align-center ga-1">
-              <CategorySelector
-                label="Category"
-                :categories="props.categories"
-                v-model="item.expenseCategoryId"
-                :error="item.expenseCategoryId !== null && !isValidCategoryId(item.expenseCategoryId)"
-                :allow-custom="true"
-                class="category-field"
-              />
               <div class="amount-field d-flex align-center ga-1">
                 <AmountField v-model="item.amount" />
                 <v-btn
@@ -290,6 +314,17 @@ async function submit() {
                   @click="openCalculator(index)"
                 />
               </div>
+              <CategorySelector
+                label="Category"
+                :categories="props.categories"
+                v-model="item.expenseCategoryId"
+                :error="item.expenseCategoryId !== null && !isValidCategoryId(item.expenseCategoryId)"
+                :allow-custom="true"
+                class="category-field"
+              />
+              <span v-if="phone && isValidCategoryId(item.expenseCategoryId)" class="selected-category text-body-2">
+                {{ props.categories.find(category => category.id === item.expenseCategoryId)?.name }}
+              </span>
               <v-btn
                 v-if="lines.length > 1"
                 icon="mdi-delete"
@@ -350,7 +385,7 @@ async function submit() {
         <v-btn
           color="primary"
           :loading="submitting"
-          :disabled="(tab === 'transaction' && !canSubmitLines) || (tab === 'income' && !canSubmitIncome)"
+          :disabled="submitting || (tab === 'transaction' && !canSubmitLines) || (tab === 'income' && !canSubmitIncome) || (tab === 'transfer' && !canSubmitTransfer)"
           @click="submit"
         >
           Save
@@ -425,8 +460,51 @@ async function submit() {
 .category-field {
   flex: 2 1 0;
 }
+.selected-category {
+  grid-column: 1 / -1;
+  overflow-wrap: anywhere;
+}
 
 .amount-field {
   flex: 1 1 180px;
+}
+
+@media (max-width: 599px) {
+  .transaction-editor {
+    height: 100dvh;
+  }
+  .dialog-scroll-area {
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
+  .allocation-line {
+    display: grid !important;
+    grid-template-columns: minmax(0, 1fr) 44px;
+    gap: 8px !important;
+    padding-block: 12px;
+    border-bottom: 1px solid rgba(var(--v-border-color), var(--v-border-opacity));
+  }
+  .category-field {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .amount-field {
+    grid-column: 1 / -1;
+    min-width: 0;
+  }
+  .amount-field :deep(.v-input) {
+    min-width: 0;
+  }
+  .transaction-editor :deep(.v-btn) {
+    min-width: 44px;
+    min-height: 44px;
+  }
+  .transaction-editor :deep(.v-card-actions) {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .transaction-editor :deep(input) {
+    scroll-margin-block: 24px;
+  }
 }
 </style>

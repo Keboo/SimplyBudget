@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using SimplyBudgetShared.Data;
 using SimplyBudgetWeb.Controllers;
 using SimplyBudgetWeb.Data;
+using SimplyBudgetWeb.Services;
 
 namespace SimplyBudgetWeb.Core.Tests.Controllers;
 
@@ -196,6 +197,38 @@ public class PendingExpensesControllerTests
     }
 
     [Test]
+    public async Task GetAll_FiltersByPartialAmount()
+    {
+        AutoMocker mocker = new();
+        mocker.WithDbContext<BudgetWebContext>();
+
+        await mocker.InDbScopeAsync(async context =>
+        {
+            context.PendingExpenses.AddRange(
+                new PendingExpense { Date = new DateTime(2026, 1, 1), Description = "Target purchase", Amount = 37997 },
+                new PendingExpense { Date = new DateTime(2026, 1, 2), Description = "Other purchase", Amount = 2500 },
+                new PendingExpense { Date = new DateTime(2026, 1, 3), Description = "Small purchase", Amount = 5 });
+            await context.SaveChangesAsync();
+        });
+
+        using var context = mocker.Get<BudgetWebContext>();
+        var controller = new PendingExpensesController(context);
+
+        foreach (var search in new[] { "379", ".79", "3" })
+        {
+            var result = await controller.GetAll(search: search, assigneeId: null);
+
+            await Assert.That(result.Length).IsEqualTo(1);
+            await Assert.That(result[0].Description).IsEqualTo("Target purchase");
+        }
+
+        var smallAmountResult = await controller.GetAll(search: ".05", assigneeId: null);
+
+        await Assert.That(smallAmountResult.Length).IsEqualTo(1);
+        await Assert.That(smallAmountResult[0].Description).IsEqualTo("Small purchase");
+    }
+
+    [Test]
     public async Task GetAll_FiltersByAssignee()
     {
         AutoMocker mocker = new();
@@ -243,11 +276,13 @@ public class PendingExpensesControllerTests
     {
         AutoMocker mocker = new();
         mocker.WithDbContext<BudgetWebContext>();
+        var cache = new Mock<IBudgetMonthDataCache>();
 
+        var pendingDate = new DateTime(2026, 1, 1);
         var (pendingId, assigneeId, version) = await mocker.InDbScopeAsync(async context =>
         {
             var assignee = new PendingExpenseAssignee { Name = "Jordan", ObjectId = "jordan-oid" };
-            var pending = new PendingExpense { Date = new DateTime(2026, 1, 1), Description = "Costco", Amount = 100 };
+            var pending = new PendingExpense { Date = pendingDate, Description = "Costco", Amount = 100 };
             context.PendingExpenseAssignees.Add(assignee);
             context.PendingExpenses.Add(pending);
             await context.SaveChangesAsync();
@@ -256,7 +291,7 @@ public class PendingExpensesControllerTests
 
         using (var context = mocker.Get<BudgetWebContext>())
         {
-            var controller = new PendingExpensesController(context);
+            var controller = new PendingExpensesController(context, budgetMonthDataCache: cache.Object);
             var result = await controller.Update(pendingId, new PendingExpenseUpdateRequest(assigneeId, "Needs review", version));
 
             var dto = (result.Value as PendingExpenseDto) ?? ((OkObjectResult)result.Result!).Value as PendingExpenseDto;
@@ -272,6 +307,8 @@ public class PendingExpensesControllerTests
             await Assert.That(pending.AssigneeId).IsEqualTo(assigneeId);
             await Assert.That(pending.Notes).IsEqualTo("Needs review");
         });
+
+        cache.Verify(x => x.InvalidateMonth(pendingDate), Times.Once);
     }
 
     [Test]
@@ -506,7 +543,7 @@ public class PendingExpensesControllerTests
     }
 
     [Test]
-    public async Task DeleteAll_WithAmountSearch_OnlyRemovesMatchingPendingExpenses()
+    public async Task DeleteAll_WithPartialAmountSearch_OnlyRemovesMatchingPendingExpenses()
     {
         AutoMocker mocker = new();
         mocker.WithDbContext<BudgetWebContext>();
@@ -522,7 +559,7 @@ public class PendingExpensesControllerTests
         using (var context = mocker.Get<BudgetWebContext>())
         {
             var controller = new PendingExpensesController(context);
-            await controller.DeleteAll(search: "12.34", assigneeId: null);
+            await controller.DeleteAll(search: "12", assigneeId: null);
         }
 
         await mocker.InDbScopeAsync(async context =>
@@ -785,6 +822,79 @@ public class PendingExpensesControllerTests
 
             var category = await context.ExpenseCategories.SingleAsync();
             await Assert.That(category.CurrentBalance).IsEqualTo(1_000_00 - 45_00);
+        });
+    }
+
+    [Test]
+    [Arguments("matching")]
+    [Arguments("wrong-total")]
+    [Arguments("missing-date")]
+    [Arguments("far-away-date")]
+    public async Task Convert_WithExplicitReceipt_LinksToHistoryWithoutChangingExpenseFields(string receiptData)
+    {
+        AutoMocker mocker = new();
+        mocker.WithDbContext<BudgetWebContext>();
+        int receiptId;
+
+        using (var context = mocker.Get<BudgetWebContext>())
+        {
+            var category = new ExpenseCategory { Name = "Groceries" };
+            context.ExpenseCategories.Add(category);
+            var pending = new PendingExpense
+            {
+                Date = new DateTime(2026, 1, 5),
+                Description = "Store",
+                Amount = 45_00,
+                IsDebit = true,
+            };
+            var receipt = new Receipt
+            {
+                FileName = "receipt.jpg",
+                BlobName = "receipt.jpg",
+                MerchantName = "Extracted merchant",
+                TransactionDate = receiptData switch
+                {
+                    "missing-date" => null,
+                    "far-away-date" => new DateTime(2025, 6, 1),
+                    _ => new DateTime(2026, 1, 8),
+                },
+                TotalAmountCents = receiptData == "wrong-total" ? 99_00 : 45_00,
+            };
+            context.PendingExpenses.Add(pending);
+            context.Receipts.Add(receipt);
+            await context.SaveChangesAsync();
+            receiptId = receipt.Id;
+
+            var controller = new PendingExpensesController(context);
+            var result = await controller.Convert(pending.ID, new ConvertPendingExpenseRequest(
+                "My edited description",
+                new DateTime(2026, 2, 6),
+                [new ConvertPendingExpenseItemRequest(category.ID, 46_00)],
+                System.Convert.ToBase64String(pending.Version),
+                ReceiptId: receiptId));
+
+            await Assert.That(result).IsTypeOf<StatusCodeResult>();
+            await Assert.That(((StatusCodeResult)result).StatusCode).IsEqualTo(201);
+        }
+
+        await mocker.InDbScopeAsync(async context =>
+        {
+            await Assert.That(await context.PendingExpenses.CountAsync()).IsEqualTo(0);
+            var link = await context.ReceiptExpenseLinks.SingleAsync();
+            await Assert.That(link.ReceiptId).IsEqualTo(receiptId);
+
+            var historyController = new HistoryController(context);
+            var history = await historyController.GetAll(
+                month: new DateTime(2026, 2, 1),
+                search: null,
+                categoryId: null,
+                accountId: null);
+            var expense = history.Single();
+            await Assert.That(expense.Id).IsEqualTo(link.ExpenseCategoryItemId);
+            await Assert.That(expense.Receipt?.Id).IsEqualTo(receiptId);
+            await Assert.That(expense.Description).IsEqualTo("My edited description");
+            await Assert.That(expense.Date).IsEqualTo(new DateTime(2026, 2, 6));
+            await Assert.That(expense.Details.Single().Amount).IsEqualTo(-46_00);
         });
     }
 

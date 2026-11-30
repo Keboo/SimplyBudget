@@ -15,6 +15,7 @@ builder.AddServiceDefaults()
 // Add services to the container.
 builder.Services.AddControllers();
 builder.Services.AddSignalR();
+builder.Services.AddMemoryCache();
 
 // Swagger is only mapped in Development, so avoid paying to build the generator and its
 // document/schema services on a production cold start.
@@ -99,6 +100,13 @@ builder.Services.AddAuthorization(options =>
 
 builder.Services.AddScoped<CurrentUserSyncService>();
 builder.Services.AddScoped<IBudgetMonthUpdateNotifier, BudgetMonthUpdateNotifier>();
+builder.Services.AddSingleton<IBudgetMonthDataCache, BudgetMonthDataCache>();
+builder.Services.AddSingleton<IReceiptImageStore, AzureReceiptImageStore>();
+builder.Services.AddSingleton<IReceiptAnalyzer, AzureReceiptAnalyzer>();
+builder.Services.AddHttpClient(FoundryReceiptCornerDetector.HttpClientName, client => client.Timeout = TimeSpan.FromSeconds(90));
+builder.Services.AddSingleton<IReceiptCornerDetector>(services => new FoundryReceiptCornerDetector(
+    services.GetRequiredService<IConfiguration>(),
+    services.GetRequiredService<IHttpClientFactory>()));
 
 var app = builder.Build();
 
@@ -147,3 +155,6 @@ if (!app.Environment.IsDevelopment())
 }
 
 app.Run();
+
+// Exposed so integration tests can host the app with WebApplicationFactory.
+public partial class Program;

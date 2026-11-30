@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch } from 'vue'
+import { ref, computed, watch, onBeforeUnmount } from 'vue'
 import { apiClient } from '@/services/apiClient'
 import { useSnackbarStore } from '@/stores/snackbar'
 import type {
@@ -8,11 +8,14 @@ import type {
   ExpenseCategoryDto,
   PendingExpenseDto,
   ConvertPendingExpenseRequest,
+  ReceiptDto,
 } from '@/types'
 import { formatCents, dollarsToCents, centsToDollars, parseLocalDate } from '@/utils/currency'
 import IncomeAllocationList from '@/components/IncomeAllocationList.vue'
 import CategorySelector from '@/components/CategorySelector.vue'
 import AmountField from '@/components/AmountField.vue'
+import ReceiptPreview from '@/components/ReceiptPreview.vue'
+import ReceiptSplitDialog from '@/components/ReceiptSplitDialog.vue'
 
 const props = defineProps<{
   modelValue: boolean
@@ -36,6 +39,7 @@ interface LineItem {
 const emptyLine = (): LineItem => ({ expenseCategoryId: null, amount: '' })
 
 const description = ref('')
+const descriptionEdited = ref(false)
 const date = ref('')
 const lines = ref<LineItem[]>([emptyLine()])
 const notes = ref('')
@@ -44,12 +48,43 @@ const incomeAllocations = ref<Record<number, string>>({})
 const ignoreBudget = ref(false)
 const submitting = ref(false)
 const savingNote = ref(false)
+const receiptMatches = ref<ReceiptDto[]>([])
+const receiptPanel = ref<number>()
+const receiptPanelTouched = ref(false)
+const receiptId = ref<number | null>(null)
+const receiptChosen = ref(false)
+const previewReceiptId = ref<number | null>(null)
+const loadingReceiptMatches = ref(false)
+const receiptMatchError = ref('')
+const pendingReceipts = ref<ReceiptDto[]>([])
+const browsingReceipts = ref(false)
+const loadingPendingReceipts = ref(false)
+const pendingReceiptError = ref('')
+let receiptRequest = 0
+let matchRequest = 0
+let browseRequest = 0
+const uniqueUnlinked = (receipts: ReceiptDto[]) =>
+  [...new Map(receipts.filter(receipt => !receipt.isLinked).map(receipt => [receipt.id, receipt])).values()]
+const otherPendingReceipts = computed(() =>
+  pendingReceipts.value.filter(receipt => !receiptMatches.value.some(match => match.id === receipt.id)),
+)
+const availableReceipts = computed(() => uniqueUnlinked([...receiptMatches.value, ...pendingReceipts.value]))
+const selectedReceipt = computed(() => availableReceipts.value.find(receipt => receipt.id === receiptId.value) ?? null)
+const receiptSummary = computed(() => {
+  const selected = availableReceipts.value.find(receipt => receipt.id === receiptId.value)
+  if (selected) return selected.merchantName || selected.fileName
+  if (receiptMatchError.value) return 'Could not check matches'
+  if (loadingReceiptMatches.value) return 'Checking matches...'
+  const count = receiptMatches.value.length
+  return count ? `${count} suggested ${count === 1 ? 'match' : 'matches'}` : 'No matches'
+})
 const calculatorOpen = ref(false)
 const calculatorLineIndex = ref<number | null>(null)
 const calculatorInput = ref('')
 const calculatorItems = ref<number[]>([])
 const calculatorTaxOptions = ref<CalculatorTaxOptionDto[]>([])
 const calculatorSelectedTaxKey = ref('none')
+const receiptSplitOpen = ref(false)
 
 function isValidCategoryId(value: LineItem['expenseCategoryId']): value is number {
   return typeof value === 'number' && props.categories.some(category => category.id === value)
@@ -68,10 +103,26 @@ function isCompleteLine(line: LineItem): line is LineItem & { expenseCategoryId:
 // full amount, ready for the user to edit or split across categories. Income
 // (credit) items instead use the allocation list, seeded empty.
 watch(
-  () => props.pendingExpense,
-  pe => {
-    if (!pe) return
+  [() => props.modelValue, () => props.pendingExpense?.id],
+  () => {
+    receiptRequest++
+    receiptId.value = null
+    receiptSplitOpen.value = false
+    receiptChosen.value = false
+    receiptMatches.value = []
+    receiptPanel.value = undefined
+    receiptPanelTouched.value = false
+    pendingReceipts.value = []
+    browsingReceipts.value = false
+    loadingPendingReceipts.value = false
+    pendingReceiptError.value = ''
+    previewReceiptId.value = null
+    receiptMatchError.value = ''
+    loadingReceiptMatches.value = false
+    const pe = props.pendingExpense
+    if (!props.modelValue || !pe) return
     description.value = pe.description ?? ''
+    descriptionEdited.value = false
     date.value = pe.date.split('T')[0]
     notes.value = pe.notes ?? ''
     savedNotes.value = notes.value
@@ -81,9 +132,75 @@ watch(
       amount: centsToDollars(pe.amount),
     }]
     incomeAllocations.value = {}
+    void loadReceiptMatches()
   },
   { immediate: true },
 )
+
+async function loadReceiptMatches() {
+  if (!props.modelValue || !props.pendingExpense?.isDebit || !date.value) return
+  const session = receiptRequest
+  const request = ++matchRequest
+  const pending = props.pendingExpense
+  receiptMatchError.value = ''
+  loadingReceiptMatches.value = true
+  try {
+    const params = new URLSearchParams({
+      amount: String(pending.amount),
+      date: pending.date.split('T')[0]!,
+    })
+    const matches = await apiClient.get<ReceiptDto[]>(`/api/receipts/matches?${params}`)
+    if (session !== receiptRequest || request !== matchRequest) return
+    receiptMatches.value = uniqueUnlinked(matches ?? [])
+    if (!receiptChosen.value && receiptId.value === null) receiptId.value = bestMatchId(receiptMatches.value, pending.date)
+    if (!receiptPanelTouched.value) receiptPanel.value = receiptMatches.value.length ? 0 : undefined
+  } catch (e: unknown) {
+    if (session !== receiptRequest || request !== matchRequest) return
+    receiptMatchError.value = e instanceof Error ? e.message : 'Failed to find matching receipts'
+    if (!receiptPanelTouched.value) receiptPanel.value = 0
+    snackbar.enqueueSnackbar(e instanceof Error ? e.message : 'Failed to find matching receipts', { variant: 'error' })
+  } finally {
+    if (session === receiptRequest && request === matchRequest) loadingReceiptMatches.value = false
+  }
+}
+
+// Matches already share the expense total; pre-select the one closest in date, unless another
+// match is just as close and the choice would be a guess.
+function bestMatchId(matches: ReceiptDto[], expenseDate: string): number | null {
+  const day = (value: string) => Date.parse(value.split('T')[0]!) / 86_400_000
+  const ranked = matches
+    .filter(receipt => receipt.transactionDate)
+    .map(receipt => ({ id: receipt.id, distance: Math.abs(day(receipt.transactionDate!) - day(expenseDate)) }))
+    .sort((a, b) => a.distance - b.distance)
+  const [best, next] = ranked
+  return best && (!next || next.distance > best.distance) ? best.id : null
+}
+
+async function browsePendingReceipts() {
+  if (!props.modelValue || !props.pendingExpense?.isDebit) return
+  const session = receiptRequest
+  const request = ++browseRequest
+  browsingReceipts.value = true
+  loadingPendingReceipts.value = true
+  pendingReceiptError.value = ''
+  try {
+    const receipts = await apiClient.get<ReceiptDto[]>('/api/receipts')
+    if (session !== receiptRequest || request !== browseRequest) return
+    pendingReceipts.value = uniqueUnlinked(receipts ?? [])
+  } catch (error: unknown) {
+    if (session !== receiptRequest || request !== browseRequest) return
+    pendingReceiptError.value = error instanceof Error ? error.message : 'Failed to load pending receipts'
+  } finally {
+    if (session === receiptRequest && request === browseRequest) loadingPendingReceipts.value = false
+  }
+}
+
+watch(receiptId, () => { previewReceiptId.value = null })
+watch(selectedReceipt, receipt => {
+  if (!props.modelValue || descriptionEdited.value) return
+  description.value = receipt?.description?.trim() || props.pendingExpense?.description || ''
+})
+onBeforeUnmount(() => { receiptRequest++ })
 
 const sortedCategories = computed(() =>
   [...props.categories].sort((a, b) => (a.name ?? '').localeCompare(b.name ?? '')),
@@ -224,11 +341,27 @@ function applyCalculator() {
 
 function close() {
   closeCalculator()
+  receiptSplitOpen.value = false
+  receiptRequest++
+  receiptId.value = null
+  previewReceiptId.value = null
   emit('update:modelValue', false)
+}
+
+function applyReceiptSplits(items: Array<{ expenseCategoryId: number; amount: number }>) {
+  lines.value = items.map(item => ({
+    expenseCategoryId: item.expenseCategoryId,
+    amount: centsToDollars(item.amount),
+  }))
 }
 
 async function submit() {
   if (!props.pendingExpense || !canSubmit.value) return
+  if (receiptId.value !== null && !availableReceipts.value.some(receipt => receipt.id === receiptId.value)) {
+    receiptId.value = null
+    snackbar.enqueueSnackbar('That receipt is no longer available. Select another receipt or apply without one.', { variant: 'error' })
+    return
+  }
   submitting.value = true
   try {
     const items = props.pendingExpense.isDebit
@@ -251,6 +384,7 @@ async function submit() {
       version: props.pendingExpense.version,
       ignoreBudget: ignoreBudget.value,
       notes: notes.value,
+      receiptId: receiptId.value,
       items,
     }
     await apiClient.post(`/api/pending-expenses/${props.pendingExpense.id}/convert`, payload)
@@ -259,6 +393,8 @@ async function submit() {
     close()
   } catch (e: unknown) {
     snackbar.enqueueSnackbar(e instanceof Error ? e.message : 'Failed to convert pending expense', { variant: 'error' })
+    if (receiptId.value !== null) void loadReceiptMatches()
+    if (browsingReceipts.value) void browsePendingReceipts()
   } finally {
     submitting.value = false
   }
@@ -290,10 +426,10 @@ async function saveNote() {
 <template>
   <v-dialog :model-value="props.modelValue" max-width="600" @update:model-value="(val: boolean) => !val && close()">
     <v-card v-if="pendingExpense">
-      <v-card-title>Convert Pending Expense</v-card-title>
+      <v-card-title class="text-wrap">Process pending expense</v-card-title>
       <v-card-text class="dialog-scroll-area">
         <div class="d-flex flex-column ga-3">
-          <v-text-field label="Description" v-model="description" hide-details />
+          <v-text-field label="Description" v-model="description" hide-details @update:model-value="descriptionEdited = true" />
           <v-text-field label="Date" type="date" v-model="date" hide-details />
           <div class="d-flex align-center justify-space-between flex-wrap ga-2">
             <span class="text-subtitle-1 font-weight-medium">
@@ -307,17 +443,97 @@ async function saveNote() {
             />
           </div>
 
+          <v-expansion-panels
+            v-if="pendingExpense.isDebit"
+            v-model="receiptPanel"
+            variant="accordion"
+            @update:model-value="receiptPanelTouched = true"
+          >
+            <v-expansion-panel elevation="0" border>
+              <v-expansion-panel-title min-height="40" class="px-3 py-2">
+                <div class="d-flex flex-wrap align-center ga-2">
+                  <span class="text-body-2">Receipt (optional)</span>
+                  <span class="text-caption text-medium-emphasis">{{ receiptSummary }}</span>
+                  <v-progress-circular v-if="loadingReceiptMatches" size="16" width="2" indeterminate />
+                </div>
+              </v-expansion-panel-title>
+              <v-expansion-panel-text>
+                <p class="text-caption text-medium-emphasis">
+                  Suggestions match the total and are within five days. Browse all receipts if AI missed the details.
+                </p>
+                <v-alert v-if="receiptMatchError" type="error" variant="tonal" class="mt-2">
+                  {{ receiptMatchError }}
+                  <v-btn variant="text" @click="loadReceiptMatches">Retry matches</v-btn>
+                </v-alert>
+                <v-radio-group v-model="receiptId" density="compact" hide-details @update:model-value="receiptChosen = true">
+                  <v-radio :value="null" label="No receipt" density="compact" />
+                  <div v-if="receiptMatches.length" class="text-caption">Suggested matches</div>
+                  <v-radio
+                    v-for="receipt in receiptMatches"
+                    :key="receipt.id"
+                    :value="receipt.id"
+                    density="compact"
+                  >
+                    <template #label>
+                      <span class="receipt-label">
+                        {{ receipt.merchantName || receipt.fileName }}
+                        · {{ receipt.transactionDate ? new Date(receipt.transactionDate).toLocaleDateString() : 'Date not set' }}
+                        · {{ receipt.totalAmountCents == null ? 'Total not set' : formatCents(receipt.totalAmountCents) }}
+                      </span>
+                    </template>
+                  </v-radio>
+                  <div v-if="!receiptMatches.length && !loadingReceiptMatches && !receiptMatchError" class="text-body-2 text-medium-emphasis mt-2">
+                    No matching pending receipts.
+                  </div>
+                  <template v-if="browsingReceipts">
+                    <div class="text-subtitle-2 mt-3">Other pending receipts</div>
+                    <v-radio v-for="receipt in otherPendingReceipts" :key="receipt.id" :value="receipt.id" density="compact">
+                      <template #label>
+                        <span class="receipt-label">
+                          {{ receipt.merchantName || receipt.fileName }}
+                          · {{ receipt.transactionDate ? new Date(receipt.transactionDate).toLocaleDateString() : 'Date not set' }}
+                          · {{ receipt.totalAmountCents == null ? 'Total not set' : formatCents(receipt.totalAmountCents) }}
+                        </span>
+                      </template>
+                    </v-radio>
+                    <div v-if="!otherPendingReceipts.length && !loadingPendingReceipts && !pendingReceiptError" class="text-body-2 text-medium-emphasis mt-2">
+                      No other pending receipts.
+                    </div>
+                  </template>
+                </v-radio-group>
+                <v-alert v-if="pendingReceiptError" type="error" variant="tonal" class="mt-2">{{ pendingReceiptError }}</v-alert>
+                <div class="d-flex flex-wrap ga-1">
+                  <v-btn variant="text" size="small" :disabled="loadingReceiptMatches" @click="loadReceiptMatches">Refresh matches</v-btn>
+                  <v-btn variant="text" size="small" :loading="loadingPendingReceipts" :disabled="loadingPendingReceipts" @click="browsePendingReceipts">
+                    {{ browsingReceipts ? 'Refresh all pending receipts' : 'Browse all pending receipts' }}
+                  </v-btn>
+                  <v-btn
+                    v-if="receiptId !== null"
+                    variant="text"
+                    size="small"
+                    @click="previewReceiptId = previewReceiptId === receiptId ? null : receiptId"
+                  >
+                    {{ previewReceiptId ? 'Hide receipt' : 'View receipt' }}
+                  </v-btn>
+                </div>
+                <ReceiptPreview v-if="previewReceiptId !== null" :receipt-id="previewReceiptId" :image-geometry="availableReceipts.find(receipt => receipt.id === previewReceiptId)?.imageGeometry" />
+              </v-expansion-panel-text>
+            </v-expansion-panel>
+          </v-expansion-panels>
+
           <template v-if="pendingExpense.isDebit">
-            <span class="text-subtitle-2">Split expense across categories</span>
+            <div class="d-flex flex-wrap justify-space-between align-center ga-2">
+              <span class="text-subtitle-2">Split expense across categories</span>
+              <v-btn
+                v-if="selectedReceipt && selectedReceipt.lineItems.length > 0"
+                variant="tonal"
+                prepend-icon="mdi-receipt-text-check"
+                @click="receiptSplitOpen = true"
+              >
+                Split by receipt ({{ selectedReceipt.lineItems.length }} items)
+              </v-btn>
+            </div>
             <div v-for="(item, index) in lines" :key="index" class="allocation-line d-flex align-center ga-1">
-              <CategorySelector
-                label="Category"
-                :categories="sortedCategories"
-                v-model="item.expenseCategoryId"
-                :error="item.expenseCategoryId !== null && !isValidCategoryId(item.expenseCategoryId)"
-                :allow-custom="true"
-                class="category-field"
-              />
               <div class="amount-field d-flex align-center ga-1">
                 <AmountField v-model="item.amount" />
                 <v-btn
@@ -328,6 +544,14 @@ async function saveNote() {
                   @click="openCalculator(index)"
                 />
               </div>
+              <CategorySelector
+                label="Category"
+                :categories="sortedCategories"
+                v-model="item.expenseCategoryId"
+                :error="item.expenseCategoryId !== null && !isValidCategoryId(item.expenseCategoryId)"
+                :allow-custom="true"
+                class="category-field"
+              />
               <v-btn
                 v-if="lines.length > 1"
                 icon="mdi-delete"
@@ -373,11 +597,11 @@ async function saveNote() {
           class="mt-2"
         />
       </div>
-      <v-card-actions>
+      <v-card-actions class="flex-wrap">
         <v-spacer />
-        <v-btn @click="close">Cancel</v-btn>
-        <v-btn :loading="savingNote" :disabled="submitting || !hasNoteChanges" @click="saveNote">Save Note</v-btn>
-        <v-btn color="primary" :loading="submitting" :disabled="!canSubmit" @click="submit">Apply</v-btn>
+        <v-btn min-height="44" @click="close">Cancel</v-btn>
+        <v-btn min-height="44" :loading="savingNote" :disabled="submitting || !hasNoteChanges" @click="saveNote">Save Note</v-btn>
+        <v-btn min-height="44" color="primary" :loading="submitting" :disabled="!canSubmit" @click="submit">Apply</v-btn>
       </v-card-actions>
     </v-card>
   </v-dialog>
@@ -432,6 +656,16 @@ async function saveNote() {
       </v-card-actions>
     </v-card>
   </v-dialog>
+
+  <ReceiptSplitDialog
+    v-if="selectedReceipt"
+    v-model="receiptSplitOpen"
+    :receipt="selectedReceipt"
+    :categories="sortedCategories"
+    :pending-amount-cents="pendingExpense?.amount ?? 0"
+    :suggested-category-id="pendingExpense?.suggestedCategoryId ?? null"
+    @apply="applyReceiptSplits"
+  />
 </template>
 
 <style scoped>
@@ -446,9 +680,17 @@ async function saveNote() {
 
 .category-field {
   flex: 2 1 0;
+  min-width: 0;
 }
 
 .amount-field {
   flex: 1 1 180px;
+  min-width: 0;
+}
+.receipt-label { overflow-wrap: anywhere; }
+@media (max-width: 500px) {
+  .allocation-line { flex-wrap: wrap; }
+  .category-field { flex-basis: 100%; }
+  .amount-field { flex: 1 1 160px; }
 }
 </style>

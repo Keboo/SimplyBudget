@@ -1,5 +1,7 @@
 using CommunityToolkit.Mvvm.Messaging;
+
 using Microsoft.EntityFrameworkCore;
+
 using SimplyBudgetShared.Data;
 
 namespace SimplyBudgetWeb.Data;
@@ -9,9 +11,17 @@ namespace SimplyBudgetWeb.Data;
 /// Inherits all entity definitions and balance-adjustment hooks from BudgetContext,
 /// configured for Azure SQL Server with the SimplyBudget schema.
 /// </summary>
-public class BudgetWebContext(DbContextOptions<BudgetWebContext> options)
-    : BudgetContext(WeakReferenceMessenger.Default, options)
+public class BudgetWebContext : BudgetContext
 {
+    public BudgetWebContext(DbContextOptions<BudgetWebContext> options)
+        : this(options, TimeProvider.System)
+    { }
+
+    // Internal so DbContext pooling/DI sees a single public constructor.
+    internal BudgetWebContext(DbContextOptions<BudgetWebContext> options, TimeProvider timeProvider)
+        : base(WeakReferenceMessenger.Default, options, timeProvider)
+    { }
+
     /// <summary>
     /// The database schema used for all tables in this context, including
     /// the EF Core migrations history table (see <see cref="BudgetWebContextDesignTimeFactory"/>
@@ -25,6 +35,9 @@ public class BudgetWebContext(DbContextOptions<BudgetWebContext> options)
     /// </summary>
     public DbSet<PendingExpense> PendingExpenses => Set<PendingExpense>();
     public DbSet<PendingExpenseAssignee> PendingExpenseAssignees => Set<PendingExpenseAssignee>();
+    public DbSet<Receipt> Receipts => Set<Receipt>();
+    public DbSet<ReceiptLineItem> ReceiptLineItems => Set<ReceiptLineItem>();
+    public DbSet<ReceiptExpenseLink> ReceiptExpenseLinks => Set<ReceiptExpenseLink>();
 
     /// <summary>
     /// Rules that drive the external links shown next to matching transactions and pending expenses.
@@ -63,5 +76,32 @@ public class BudgetWebContext(DbContextOptions<BudgetWebContext> options)
         modelBuilder.Entity<PendingExpenseAssignee>()
             .HasIndex(x => x.ObjectId)
             .IsUnique();
+
+        modelBuilder.Entity<Receipt>().ToTable("Receipt", Schema);
+        modelBuilder.Entity<Receipt>()
+            .HasIndex(x => new { x.TotalAmountCents, x.TransactionDate });
+        modelBuilder.Entity<ReceiptLineItem>().ToTable("ReceiptLineItem", Schema);
+        modelBuilder.Entity<Receipt>()
+            .HasMany(x => x.LineItems)
+            .WithOne(x => x.Receipt)
+            .HasForeignKey(x => x.ReceiptId)
+            .OnDelete(DeleteBehavior.Cascade);
+
+        modelBuilder.Entity<ReceiptExpenseLink>().ToTable("ReceiptExpenseLink", Schema);
+        modelBuilder.Entity<ReceiptExpenseLink>()
+            .HasKey(x => x.ReceiptId);
+        modelBuilder.Entity<ReceiptExpenseLink>()
+            .HasIndex(x => x.ExpenseCategoryItemId)
+            .IsUnique();
+        modelBuilder.Entity<ReceiptExpenseLink>()
+            .HasOne(x => x.Receipt)
+            .WithOne()
+            .HasForeignKey<ReceiptExpenseLink>(x => x.ReceiptId)
+            .OnDelete(DeleteBehavior.Cascade);
+        modelBuilder.Entity<ReceiptExpenseLink>()
+            .HasOne(x => x.ExpenseCategoryItem)
+            .WithOne()
+            .HasForeignKey<ReceiptExpenseLink>(x => x.ExpenseCategoryItemId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }
