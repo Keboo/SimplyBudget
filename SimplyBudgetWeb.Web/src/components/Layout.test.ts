@@ -34,8 +34,8 @@ async function mountLayout(path: string, width = 390, theme = 'light') {
 describe('phone navigation', () => {
   it.each([
     ['/budget', 'Budget'],
-    ['/history', 'Activity'],
-    ['/pending-expenses', 'Activity'],
+    ['/history', 'More'],
+    ['/pending-expenses', 'Pending Expenses'],
     ['/receipts', 'Receipts'],
     ['/settings', 'More'],
     ['/import', 'More'],
@@ -50,22 +50,32 @@ describe('phone navigation', () => {
     expect(activeLabels()).toEqual([label])
   })
 
-  it('keeps both activity routes and the selected month reachable, with account controls in More', async () => {
-    const { wrapper, router } = await mountLayout('/pending-expenses?month=2026-02')
-    expect(wrapper.get('header').text()).toBe('Pending Expenses')
-    expect(wrapper.get('[aria-label="Activity"]').classes()).toContain('v-btn--active')
-    await wrapper.get('[aria-label="Activity"]').trigger('click')
+  it('shows the main destinations directly and keeps Expenses and account controls in More', async () => {
+    const { wrapper, router } = await mountLayout('/budget?month=2026-02')
+    expect(wrapper.findAll('.phone-navigation .v-btn').map(button => button.attributes('aria-label')))
+      .toEqual(['Budget', 'Pending Expenses', 'Receipts', 'More'])
+    const pending = wrapper.get<HTMLAnchorElement>('[aria-label="Pending Expenses"]')
+    expect(pending.attributes('href')).toBe('/pending-expenses?month=2026-02')
+    await pending.trigger('click')
     await flushPromises()
-    const expenses = document.querySelector<HTMLAnchorElement>('a[href="/history?month=2026-02"]')
+    await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/pending-expenses?month=2026-02'))
+    expect(wrapper.get('header').text()).toBe('Pending Expenses')
+    expect(pending.classes()).toContain('v-btn--active')
+    await wrapper.get('[aria-label="More"]').trigger('click')
+    await flushPromises()
+    const dialog = document.querySelector('[role="dialog"]')!
+    const expenses = dialog.querySelector<HTMLAnchorElement>('a[href="/history?month=2026-02"]')
     expect(expenses?.textContent).toContain('Expenses')
-    expect(document.querySelector('a[href="/pending-expenses?month=2026-02"]')).not.toBeNull()
+    expect(dialog.textContent).toContain('Household reviewer')
+    expect(dialog.textContent).toContain('Sign out')
+    expect(dialog.querySelector('a[href="/settings"]')).not.toBeNull()
+    expect(dialog.querySelector('a[href="/import"]')).not.toBeNull()
     expenses!.click()
     await flushPromises()
     await vi.waitFor(() => expect(router.currentRoute.value.fullPath).toBe('/history?month=2026-02'))
+    expect(wrapper.get('[aria-label="More"]').classes()).toContain('v-btn--active')
     await wrapper.get('[aria-label="More"]').trigger('click')
     await flushPromises()
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Household reviewer')
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain('Sign out')
     document.querySelector<HTMLAnchorElement>('a[href="/settings"]')!.click()
     await flushPromises()
     await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/settings'))
