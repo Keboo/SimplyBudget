@@ -950,7 +950,11 @@ describe('Receipts page', () => {
     await flushPromises()
     expect(flatten).toHaveBeenCalledWith(expect.any(Blob), geometry)
     expect(wrapper.getComponent({ name: 'VImg' }).props('src')).toBe('blob:flat')
-    expect(wrapper.get('a').attributes('href')).toBe('blob:original')
+    const links = wrapper.findAll('a')
+    expect(links.find(link => link.text().includes('Open flat receipt'))?.attributes()).toMatchObject({
+      href: 'blob:flat', target: '_blank', rel: 'noopener noreferrer',
+    })
+    expect(links.find(link => link.text().includes('Open original receipt'))?.attributes('href')).toBe('blob:original')
     await wrapper.findAll('button').find(button => button.text() === 'Show original')!.trigger('click')
     expect(wrapper.getComponent({ name: 'VImg' }).props('src')).toBe('blob:original')
     await wrapper.findAll('button').find(button => button.text() === 'Show flat view')!.trigger('click')
