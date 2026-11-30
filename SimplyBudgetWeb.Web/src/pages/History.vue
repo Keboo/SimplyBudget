@@ -279,6 +279,9 @@ function onDialogSuccess() {
       <span v-if="categoryId !== null">Category: {{ categories.find(category => category.id === categoryId)?.name ?? categoryId }}</span>
       <v-btn min-height="44" variant="text" @click="search = ''; categoryId = null">Clear filters</v-btn>
     </div>
+    <p v-if="categoryId !== null && categories.find(category => category.id === categoryId)?.description" class="text-body-2 mb-3">
+      {{ categories.find(category => category.id === categoryId)?.description }}
+    </p>
     <v-dialog v-model="filtersOpen" max-width="440">
       <v-card title="Filter expenses">
         <v-card-text>

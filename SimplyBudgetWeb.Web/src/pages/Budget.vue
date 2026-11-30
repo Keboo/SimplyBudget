@@ -32,6 +32,7 @@ const { data: categories, loading: categoriesLoading, error: categoriesError, ha
 const categoryChartDialogOpen = ref(false)
 const categoryChartLoading = ref(false)
 const categoryChart = ref<ExpenseCategoryMonthlyExpensesDto | null>(null)
+const categoryChartDescription = ref<string | null>(null)
 let realtimeRefreshInFlight = false
 let realtimeRefreshQueued = false
 
@@ -244,6 +245,7 @@ async function openCategoryChart(category: BudgetCategoryDto) {
   categoryChartDialogOpen.value = true
   categoryChartLoading.value = true
   categoryChart.value = null
+  categoryChartDescription.value = category.description
 
   try {
     const month = formatMonth(currentMonth.value)
@@ -331,7 +333,6 @@ function openCategoryHistory(category: BudgetCategoryDto) {
                       Balance: {{ formatCents(cat.currentBalance) }}
                     </v-chip>
                   </div>
-                  <div v-if="cat.description" class="budget-category-description mb-1">{{ cat.description }}</div>
                   <div class="budget-chip-row mt-1">
                     <v-chip size="small" class="budget-metric">
                       <span class="budget-metric-label">Budget:</span> <span class="budget-metric-value">{{ cat.usePercentage ? `${cat.budgetedPercentage}%` : formatCents(cat.budgetedAmount) }}</span>
@@ -456,6 +457,7 @@ function openCategoryHistory(category: BudgetCategoryDto) {
       <v-card>
         <v-card-title>{{ categoryChart?.name ?? 'Category' }} spending (last 12 months)</v-card-title>
         <v-card-text>
+          <p v-if="categoryChartDescription" class="text-body-2 mb-3">{{ categoryChartDescription }}</p>
           <div v-if="categoryChartLoading" class="d-flex justify-center pa-8">
             <v-progress-circular indeterminate aria-label="Loading category chart" />
           </div>
@@ -594,12 +596,6 @@ function openCategoryHistory(category: BudgetCategoryDto) {
   font-weight: 600;
   line-height: 1.25rem;
   color: rgba(var(--v-theme-on-surface), 0.87);
-}
-
-.budget-category-description {
-  font-size: 0.875rem;
-  line-height: 1.25rem;
-  color: rgba(var(--v-theme-on-surface), 0.6);
 }
 
 .budget-chip-row {
