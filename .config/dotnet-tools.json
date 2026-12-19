@@ -3,14 +3,14 @@
   "isRoot": true,
   "tools": {
     "dotnet-ef": {
-      "version": "11.0.0",
+      "version": "11.0.1",
       "commands": [
         "dotnet-ef"
       ],
       "rollForward": false
     },
     "aspire.cli": {
-      "version": "17.0.1",
+      "version": "17.0.2",
       "commands": [
         "aspire"
       ],
