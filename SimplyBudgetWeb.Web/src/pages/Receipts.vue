@@ -108,7 +108,7 @@ function takePhoto() {
 function openExpenseNoteDialog() {
   const today = new Date()
   expenseNoteDate.value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
-  expenseNoteDescription.value = ''
+  expenseNoteDescription.value = uploadDescription.value
   expenseNoteAmount.value = ''
   actionError.value = ''
   expenseNoteDialogOpen.value = true
@@ -406,9 +406,6 @@ onBeforeUnmount(() => {
         :disabled="preparingImage || uploading || incompleteReceipt !== null"
       />
       <div class="d-flex flex-wrap align-center ga-3">
-        <v-btn prepend-icon="mdi-note-plus-outline" variant="outlined" :disabled="creatingExpenseNote" @click="openExpenseNoteDialog">
-          Add expense note
-        </v-btn>
         <v-btn
           prepend-icon="mdi-camera-plus"
           color="primary"
@@ -416,6 +413,9 @@ onBeforeUnmount(() => {
           @click="takePhoto"
         >
           Take a photo
+        </v-btn>
+        <v-btn prepend-icon="mdi-note-plus-outline" variant="outlined" :disabled="creatingExpenseNote" @click="openExpenseNoteDialog">
+          Manual Add
         </v-btn>
         <v-btn
           prepend-icon="mdi-image-multiple"
