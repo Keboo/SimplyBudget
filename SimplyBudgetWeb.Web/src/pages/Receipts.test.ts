@@ -124,7 +124,7 @@ describe('Receipts page', () => {
       totalAmountCents: 1250, lineItems: [], processingStatus: 'reviewed',
     }))
     const wrapper = await mountPage()
-    await wrapper.findAll('button').find(button => button.text() === 'Add expense note')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === 'Manual Add')!.trigger('click')
     const date = document.querySelector<HTMLInputElement>('.v-overlay--active input[type="date"]')!
     expect(date.value).toBe(localDate)
     await clickDialogButton('Save note')
@@ -140,6 +140,23 @@ describe('Receipts page', () => {
     expect(wrapper.find('[data-receipt-id="9"]').exists()).toBe(true)
     expect(wrapper.text()).toContain('This expense note has no image attached.')
     expect(api.download).not.toHaveBeenCalled()
+  })
+
+  it('places manual add after the camera and carries the current description into the dialog', async () => {
+    const wrapper = await mountPage()
+    const buttons = wrapper.findAll('.receipt-capture button')
+    expect(buttons.map(button => button.text())).toEqual(['Take a photo', 'Manual Add', 'Choose file'])
+
+    const description = wrapper.get('.receipt-capture input:not([type="file"])')
+    await description.setValue('Team lunch')
+    await buttons[1]!.trigger('click')
+    expect(document.querySelector<HTMLInputElement>('.v-overlay--active input[maxlength="500"]')!.value).toBe('Team lunch')
+
+    await clickDialogButton('Cancel')
+    expect((description.element as HTMLInputElement).value).toBe('Team lunch')
+    await description.setValue('Parking')
+    await buttons[1]!.trigger('click')
+    expect(document.querySelector<HTMLInputElement>('.v-overlay--active input[maxlength="500"]')!.value).toBe('Parking')
   })
 
   it('drills into phone review and preserves drafts when returning to the list and switching receipts', async () => {
