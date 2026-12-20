@@ -130,6 +130,13 @@ function hasNote(item: PendingExpenseDto) {
   return !!item.notes && item.notes.trim().length > 0
 }
 
+function matchingSupplementalTypes(item: PendingExpenseDto) {
+  return [
+    ...(item.hasMatchingReceipt ? ['receipt'] : []),
+    ...(item.hasMatchingExpenseNote ? ['expense note'] : []),
+  ]
+}
+
 function isEditingNote(itemId: number) {
   return editingNoteItemId.value === itemId
 }
@@ -233,6 +240,7 @@ function onConvertSuccess() {
     items.value = items.value.filter((item) => item.id !== idToRemove)
   }
   convertItem.value = null
+  void fetchPendingExpenses()
 }
 
 function onConvertNoteSaved(updated: PendingExpenseDto) {
@@ -340,6 +348,9 @@ onMounted(() => {
             <div class="pending-context text-body-2">
               <span>{{ new Date(item.date).toLocaleDateString() }}</span>
               <span v-if="item.suggestedCategoryName">Suggested: {{ item.suggestedCategoryName }}</span>
+              <span v-if="matchingSupplementalTypes(item).length" :aria-label="`Matching supplemental information: ${matchingSupplementalTypes(item).join(', ')}`">
+                Matching: {{ matchingSupplementalTypes(item).join(' and ') }}
+              </span>
             </div>
             <v-menu location="bottom">
               <template #activator="{ props }">
@@ -389,6 +400,9 @@ onMounted(() => {
                   />
                   <v-chip v-if="item.suggestedCategoryName" size="small" variant="outlined" class="ml-1">
                     Suggested: {{ item.suggestedCategoryName }}
+                  </v-chip>
+                  <v-chip v-if="matchingSupplementalTypes(item).length" size="small" variant="outlined" prepend-icon="mdi-paperclip" :aria-label="`Matching supplemental information: ${matchingSupplementalTypes(item).join(', ')}`">
+                    Matching: {{ matchingSupplementalTypes(item).join(' and ') }}
                   </v-chip>
                 </span>
                 <div class="d-flex align-center pending-right" style="gap: 6px;" @click.stop>

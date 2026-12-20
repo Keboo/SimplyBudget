@@ -8,7 +8,7 @@ public class Receipt
     public int Id { get; set; }
 
     [MaxLength(500)]
-    public string BlobName { get; set; } = string.Empty;
+    public string? BlobName { get; set; } = string.Empty;
 
     [MaxLength(255)]
     public string FileName { get; set; } = string.Empty;
@@ -38,6 +38,8 @@ public class Receipt
     public string? ProcessingMessage { get; set; }
 
     public DateTime UploadedAtUtc { get; set; } = DateTime.UtcNow;
+
+    public bool IsExpenseNote { get; set; }
 
     public List<ReceiptLineItem> LineItems { get; set; } = [];
 }

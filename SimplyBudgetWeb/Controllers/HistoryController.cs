@@ -157,9 +157,14 @@ public class HistoryController(
             .FirstOrDefaultAsync(x => x.ID == id);
         if (item is null) return NotFound();
 
+        var linkedSupplementalDate = await context.ReceiptExpenseLinks
+            .Where(x => x.ExpenseCategoryItemId == item.ID)
+            .Select(x => (DateTime?)x.Receipt!.TransactionDate)
+            .FirstOrDefaultAsync();
         context.ExpenseCategoryItems.Remove(item);
         await context.SaveChangesAsync();
         monthDataCache.InvalidateMonth(item.Date);
+        monthDataCache.InvalidateMonths(ReceiptMatchWindow.AffectedMonths(linkedSupplementalDate));
         await budgetMonthUpdates.NotifyMonthUpdated(item.Date);
         return NoContent();
     }

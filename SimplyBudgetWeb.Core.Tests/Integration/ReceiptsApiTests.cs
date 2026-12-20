@@ -29,6 +29,116 @@ public class ReceiptsApiTests
         return (factory, factory.CreateClient());
     }
 
+    [Test]
+    [Arguments("missing-date")]
+    [Arguments("missing-description")]
+    [Arguments("missing-amount")]
+    [Arguments("invalid-date")]
+    [Arguments("empty-description")]
+    [Arguments("too-long-description")]
+    [Arguments("zero-amount")]
+    public async Task CreateExpenseNote_RejectsMissingOrInvalidRequiredFields(string invalidField)
+    {
+        var (factory, client) = await CreateAsync();
+        using var _ = factory;
+        object request = invalidField switch
+        {
+            "missing-date" => new { description = "Lunch", amountCents = 1250 },
+            "missing-description" => new { date = "2026-03-04", amountCents = 1250 },
+            "missing-amount" => new { date = "2026-03-04", description = "Lunch" },
+            "invalid-date" => new { date = "not-a-date", description = "Lunch", amountCents = 1250 },
+            "empty-description" => new { date = "2026-03-04", description = " ", amountCents = 1250 },
+            "too-long-description" => new { date = "2026-03-04", description = new string('x', 501), amountCents = 1250 },
+            "zero-amount" => new { date = "2026-03-04", description = "Lunch", amountCents = 0 },
+            _ => throw new ArgumentOutOfRangeException(nameof(invalidField)),
+        };
+        var response = await client.PostAsJsonAsync("/api/receipts/notes", request);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BudgetWebContext>();
+        await Assert.That(await db.Receipts.CountAsync()).IsEqualTo(0);
+        await Assert.That(factory.ImageStore.Blobs.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ExpenseNote_MatchesAndProcessesAsSupplementalInformationWithoutAnImage()
+    {
+        var (factory, client) = await CreateAsync();
+        using var _ = factory;
+        var create = await client.PostAsJsonAsync("/api/receipts/notes", new CreateExpenseNoteRequest(
+            new DateTime(2026, 3, 4), "  Team lunch  ", 1250));
+        await Assert.That(create.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var note = (await create.Content.ReadFromJsonAsync<ReceiptDto>())!;
+        await Assert.That(note.IsExpenseNote).IsTrue();
+        await Assert.That(note.Description).IsEqualTo("Team lunch");
+        await Assert.That(note.TransactionDate).IsEqualTo(new DateTime(2026, 3, 4));
+        await Assert.That(note.TotalAmountCents).IsEqualTo(1250);
+        await Assert.That(note.LineItems).IsEmpty();
+        await Assert.That(factory.ImageStore.Blobs.Count).IsEqualTo(0);
+        await Assert.That(factory.Analyzer.Started.Task.IsCompleted).IsFalse();
+        await Assert.That((await client.GetAsync($"/api/receipts/{note.Id}/image")).StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+
+        int categoryId;
+        int pendingId;
+        string version;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BudgetWebContext>();
+            var category = new ExpenseCategory { Name = "Dining", CurrentBalance = 10000 };
+            var pending = new PendingExpense { Date = new DateTime(2026, 3, 9), Description = "Lunch charge", Amount = 1250, IsDebit = true };
+            db.ExpenseCategories.Add(category);
+            db.PendingExpenses.Add(pending);
+            db.Receipts.Add(new Receipt { FileName = "receipt.jpg", BlobName = "receipt.jpg", TransactionDate = new DateTime(2026, 3, 4), TotalAmountCents = 1250 });
+            await db.SaveChangesAsync();
+            categoryId = category.ID;
+            pendingId = pending.ID;
+            version = Convert.ToBase64String(pending.Version);
+        }
+        var matches = (await client.GetFromJsonAsync<ReceiptDto[]>("/api/receipts/matches?amount=1250&date=2026-03-09"))!;
+        await Assert.That(matches.Length).IsEqualTo(2);
+        await Assert.That(matches.Any(x => x.Id == note.Id && x.IsExpenseNote)).IsTrue();
+        var pendingList = (await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01"))!;
+        await Assert.That(pendingList.Single().HasMatchingExpenseNote).IsTrue();
+        await Assert.That(pendingList.Single().HasMatchingReceipt).IsTrue();
+        var pendingById = (await client.GetFromJsonAsync<PendingExpenseDto>($"/api/pending-expenses/{pendingId}"))!;
+        await Assert.That(pendingById.HasMatchingExpenseNote).IsTrue();
+        await Assert.That(pendingById.HasMatchingReceipt).IsTrue();
+        var updatePending = await client.PutAsJsonAsync($"/api/pending-expenses/{pendingId}",
+            new PendingExpenseUpdateRequest(null, "Context", version));
+        await Assert.That(updatePending.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        var updatedPending = (await updatePending.Content.ReadFromJsonAsync<PendingExpenseDto>())!;
+        await Assert.That(updatedPending.HasMatchingExpenseNote).IsTrue();
+        await Assert.That(updatedPending.HasMatchingReceipt).IsTrue();
+        version = updatedPending.Version;
+
+        var invalidUpdate = await client.PutAsJsonAsync($"/api/receipts/{note.Id}", new ReceiptUpdateRequest(null, null, null, null, []));
+        await Assert.That(invalidUpdate.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        var conversion = await client.PostAsJsonAsync($"/api/pending-expenses/{pendingId}/convert", new ConvertPendingExpenseRequest(
+            "Team lunch", new DateTime(2026, 3, 9), [new ConvertPendingExpenseItemRequest(categoryId, 1250)], version, ReceiptId: note.Id));
+        await Assert.That(conversion.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var history = (await client.GetFromJsonAsync<HistoryItemDto[]>("/api/history?month=2026-03-01"))!;
+        await Assert.That(history.Single().Receipt!.IsExpenseNote).IsTrue();
+        await Assert.That(history.Single().Receipt!.Description).IsEqualTo("Team lunch");
+        await Assert.That(history.Single().Receipt!.IsLinked).IsTrue();
+        await Assert.That((await client.GetFromJsonAsync<ReceiptDto[]>("/api/receipts/matches?amount=1250&date=2026-03-09"))!.Length).IsEqualTo(1);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BudgetWebContext>();
+            db.PendingExpenses.Add(new PendingExpense { Date = new DateTime(2026, 3, 9), Description = "Another lunch", Amount = 1250, IsDebit = true });
+            await db.SaveChangesAsync();
+        }
+        var afterConversion = (await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01"))!.Single();
+        await Assert.That(afterConversion.HasMatchingExpenseNote).IsFalse();
+        await Assert.That(afterConversion.HasMatchingReceipt).IsTrue();
+        await Assert.That((await client.DeleteAsync($"/api/history/{history.Single().Id}")).StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+        var afterUnlink = (await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01"))!.Single();
+        await Assert.That(afterUnlink.HasMatchingExpenseNote).IsTrue();
+        await Assert.That((await client.DeleteAsync($"/api/receipts/{note.Id}")).StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+        await Assert.That(factory.ImageStore.Blobs.Count).IsEqualTo(0);
+        var afterDelete = (await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01"))!.Single();
+        await Assert.That(afterDelete.HasMatchingExpenseNote).IsFalse();
+    }
+
     private static MultipartFormDataContent ImageForm(byte[] bytes, string fileName, string contentType, string field = "image")
     {
         var file = new ByteArrayContent(bytes);

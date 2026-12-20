@@ -48,6 +48,16 @@ async function click(text: string) {
   await flushPromises()
 }
 describe('phone pending review', () => {
+  it('visibly and accessibly identifies matching receipts and expense notes', async () => {
+    api.get.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/pending-expenses?')) return [{ ...item, hasMatchingReceipt: true, hasMatchingExpenseNote: true }]
+      if (url === '/api/assignees') return [{ id: 1, name: item.assigneeName }]
+      return []
+    })
+    const wrapper = await setup()
+    expect(wrapper.get('[aria-label="Matching supplemental information: receipt, expense note"]').text())
+      .toContain('Matching: receipt and expense note')
+  })
   it('shows emails in the assignee filter and assignment menu, with a fallback for missing email', async () => {
     const wrapper = await setup()
     const select = wrapper.findComponent({ name: 'VSelect' })

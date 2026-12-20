@@ -52,8 +52,8 @@ public class ReceiptsController(
         if (amount <= 0)
             return BadRequest("Amount must be greater than zero.");
 
-        var start = date.Date.AddDays(-5);
-        var end = date.Date.AddDays(5);
+        var start = ReceiptMatchWindow.Start(date);
+        var end = ReceiptMatchWindow.End(date);
         var linkedReceiptIds = context.ReceiptExpenseLinks.Select(x => x.ReceiptId);
         var matches = await context.Receipts
             .Include(x => x.LineItems)
@@ -91,6 +91,8 @@ public class ReceiptsController(
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken);
         if (receipt is null)
             return NotFound();
+        if (receipt.IsExpenseNote || string.IsNullOrEmpty(receipt.BlobName))
+            return NotFound("This expense note has no image.");
 
         try
         {
@@ -116,6 +118,32 @@ public class ReceiptsController(
             logger.LogError(exception, "Receipt image storage authentication failed for receipt {ReceiptId}.", receipt.Id);
             return Problem(statusCode: StatusCodes.Status503ServiceUnavailable, detail: "Receipt storage access is unavailable.");
         }
+    }
+
+    [HttpPost("notes")]
+    public async Task<ActionResult<ReceiptDto>> CreateExpenseNote([FromBody] CreateExpenseNoteRequest request)
+    {
+        if (request.Date is null || request.Date.Value == default)
+            return BadRequest("A valid date is required.");
+        if (string.IsNullOrWhiteSpace(request.Description) || request.Description.Trim().Length > 500)
+            return BadRequest("A description of 500 characters or fewer is required.");
+        if (request.AmountCents is not > 0)
+            return BadRequest("Amount must be greater than zero.");
+
+        var expenseNote = new Receipt
+        {
+            BlobName = null,
+            FileName = "Expense note",
+            Description = request.Description.Trim(),
+            TransactionDate = request.Date.Value.Date,
+            TotalAmountCents = request.AmountCents,
+            ProcessingStatus = "reviewed",
+            IsExpenseNote = true,
+        };
+        context.Receipts.Add(expenseNote);
+        await context.SaveChangesAsync();
+        monthDataCache.InvalidateMonths(ReceiptMatchWindow.AffectedMonths(expenseNote.TransactionDate));
+        return CreatedAtAction(nameof(GetById), new { id = expenseNote.Id }, ReceiptMapper.ToDto(expenseNote));
     }
 
     [HttpPost("detect-corners")]
@@ -293,6 +321,7 @@ public class ReceiptsController(
             }
             var isLinked = await context.ReceiptExpenseLinks.AnyAsync(x => x.ReceiptId == receipt.Id, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
+            monthDataCache.InvalidateMonths(ReceiptMatchWindow.AffectedMonths(analyzedReceipt.TransactionDate));
             return CreatedAtAction(nameof(GetById), new { id = receipt.Id }, ReceiptMapper.ToDto(analyzedReceipt) with
             {
                 IsLinked = isLinked,
@@ -326,6 +355,11 @@ public class ReceiptsController(
         }
         if (request.TotalAmountCents is <= 0)
             return BadRequest("Receipt total must be greater than zero.");
+        if (receipt.IsExpenseNote &&
+            (string.IsNullOrWhiteSpace(request.Description) ||
+             request.TransactionDate is null || request.TransactionDate.Value == default ||
+             request.TotalAmountCents is not > 0))
+            return BadRequest("Expense notes require a description, date, and positive amount.");
         if (request.UpdateImageGeometry && request.ImageGeometry is { } geometry && !geometry.IsValid())
             return BadRequest("Invalid receipt corners. Use four clockwise, convex corners within the image.");
 
@@ -333,6 +367,7 @@ public class ReceiptsController(
             .Where(x => x.ReceiptId == id)
             .Select(x => (DateTime?)x.ExpenseCategoryItem!.Date)
             .FirstOrDefaultAsync();
+        var previousTransactionDate = receipt.TransactionDate;
 
         receipt.MerchantName = Normalize(request.MerchantName);
         receipt.Description = Normalize(request.Description);
@@ -352,9 +387,12 @@ public class ReceiptsController(
             })
             .ToList();
         await context.SaveChangesAsync();
+        monthDataCache.InvalidateMonths(
+            ReceiptMatchWindow.AffectedMonths(previousTransactionDate)
+                .Concat(ReceiptMatchWindow.AffectedMonths(receipt.TransactionDate))
+                .Concat(linkedExpenseDate.HasValue ? [linkedExpenseDate.Value] : []));
         if (linkedExpenseDate.HasValue)
         {
-            monthDataCache.InvalidateMonth(linkedExpenseDate.Value);
             await monthUpdates.NotifyMonthUpdated(linkedExpenseDate.Value);
         }
         return ReceiptMapper.ToDto(receipt) with { IsLinked = linkedExpenseDate.HasValue };
@@ -369,7 +407,8 @@ public class ReceiptsController(
 
         try
         {
-            await imageStore.DeleteAsync(receipt.BlobName, cancellationToken);
+            if (!receipt.IsExpenseNote && !string.IsNullOrEmpty(receipt.BlobName))
+                await imageStore.DeleteAsync(receipt.BlobName, cancellationToken);
         }
         catch (ReceiptIntegrationNotConfiguredException exception)
         {
@@ -389,6 +428,7 @@ public class ReceiptsController(
         // Once storage deletion succeeds, finish even if the request is canceled. Read links
         // inside the transaction so links added during storage deletion are also invalidated.
         DateTime[]? changedMonths = null;
+        DateTime[] matchMonths = [];
         await context.Database.CreateExecutionStrategy().ExecuteAsync(async () =>
         {
             await using var transaction = await context.Database.BeginTransactionAsync(
@@ -408,6 +448,7 @@ public class ReceiptsController(
                 .Select(x => x.StartOfMonth())
                 .Distinct()
                 .ToArray();
+            matchMonths = ReceiptMatchWindow.AffectedMonths(currentReceipt.TransactionDate);
 
             // The receipt's dependents cascade; expense items and their details are principals.
             context.Receipts.Remove(currentReceipt);
@@ -416,7 +457,7 @@ public class ReceiptsController(
         });
         if (changedMonths is null)
             return NotFound();
-        monthDataCache.InvalidateMonths(changedMonths);
+        monthDataCache.InvalidateMonths(changedMonths.Concat(matchMonths));
         await monthUpdates.NotifyMonthsUpdated(changedMonths, CancellationToken.None);
         return NoContent();
     }
@@ -438,6 +479,8 @@ public class ReceiptsController(
 }
 
 public record ReceiptCornerDetectionDto(ReceiptImageGeometry? Geometry);
+
+public record CreateExpenseNoteRequest(DateTime? Date, string? Description, int? AmountCents);
 
 public record ReceiptLineItemUpdateRequest(string Description, int AmountCents);
 

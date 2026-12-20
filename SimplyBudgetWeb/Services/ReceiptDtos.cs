@@ -17,7 +17,8 @@ public record ReceiptDto(
     ReceiptLineItemDto[] LineItems,
     bool IsLinked = false,
     ReceiptImageGeometry? ImageGeometry = null,
-    string? Description = null);
+    string? Description = null,
+    bool IsExpenseNote = false);
 
 public static class ReceiptMapper
 {
@@ -38,5 +39,6 @@ public static class ReceiptMapper
         ImageGeometry: receipt.ImageGeometryJson is { } json && ReceiptImageGeometry.TryParse(json, out var geometry)
             ? geometry
             : null,
-        Description: receipt.Description);
+        Description: receipt.Description,
+        IsExpenseNote: receipt.IsExpenseNote);
 }

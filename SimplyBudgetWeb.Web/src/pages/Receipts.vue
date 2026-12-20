@@ -26,6 +26,11 @@ const missingDate = ref('')
 const missingTotal = ref('')
 const completing = ref(false)
 const completionError = ref('')
+const expenseNoteDialogOpen = ref(false)
+const expenseNoteDescription = ref('')
+const expenseNoteDate = ref('')
+const expenseNoteAmount = ref('')
+const creatingExpenseNote = ref(false)
 let listScrollY = 0
 let listReceiptId: number | null = null
 
@@ -98,6 +103,43 @@ function chooseImage() {
 
 function takePhoto() {
   cameraInput.value?.click()
+}
+
+function openExpenseNoteDialog() {
+  const today = new Date()
+  expenseNoteDate.value = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+  expenseNoteDescription.value = ''
+  expenseNoteAmount.value = ''
+  actionError.value = ''
+  expenseNoteDialogOpen.value = true
+}
+
+async function createExpenseNote() {
+  const amountCents = dollarsToCents(expenseNoteAmount.value)
+  if (!expenseNoteDate.value || !Number.isFinite(Date.parse(expenseNoteDate.value))
+    || !expenseNoteDescription.value.trim() || expenseNoteDescription.value.trim().length > 500
+    || !Number.isFinite(amountCents) || amountCents <= 0) {
+    actionError.value = 'Enter a description, date, and positive amount.'
+    return
+  }
+  creatingExpenseNote.value = true
+  actionError.value = ''
+  try {
+    const note = await apiClient.post<ReceiptDto>('/api/receipts/notes', {
+      date: expenseNoteDate.value,
+      description: expenseNoteDescription.value.trim(),
+      amountCents,
+    })
+    receipts.value = [note, ...receipts.value.filter(existing => existing.id !== note.id)]
+    view.value = 'pending'
+    selectedId.value = note.id
+    expenseNoteDialogOpen.value = false
+    snackbar.enqueueSnackbar('Expense note saved', { variant: 'success' })
+  } catch (error: unknown) {
+    actionError.value = error instanceof Error ? error.message : 'Failed to save expense note'
+  } finally {
+    creatingExpenseNote.value = false
+  }
 }
 
 async function loadReceipts() {
@@ -279,6 +321,11 @@ async function saveReceipt() {
   if (!selectedReceipt.value || adjustingImage.value || saving.value) return
   const id = selectedReceipt.value.id
   actionError.value = ''
+  if (selectedReceipt.value.isExpenseNote &&
+    (!description.value.trim() || !transactionDate.value || !total.value.trim() || dollarsToCents(total.value) <= 0)) {
+    actionError.value = 'Expense notes require a description, date, and positive amount.'
+    return
+  }
   if ((total.value.trim() && (!Number.isFinite(Number(total.value)) || dollarsToCents(total.value) <= 0))
     || lineItems.value.some(line => !line.description.trim() || dollarsToCents(line.amount) <= 0)) {
     actionError.value = 'Enter a positive total and a description and positive amount for each line, or remove unused lines.'
@@ -342,7 +389,7 @@ onBeforeUnmount(() => {
 
 <template>
   <div>
-    <h5 class="text-h5 mb-4">Receipts</h5>
+    <h5 class="text-h5 mb-4">Receipts and expense notes</h5>
 
     <v-card class="pa-4 mb-4 receipt-capture">
       <div class="text-subtitle-1 font-weight-medium mb-1">Add a receipt</div>
@@ -359,6 +406,9 @@ onBeforeUnmount(() => {
         :disabled="preparingImage || uploading || incompleteReceipt !== null"
       />
       <div class="d-flex flex-wrap align-center ga-3">
+        <v-btn prepend-icon="mdi-note-plus-outline" variant="outlined" :disabled="creatingExpenseNote" @click="openExpenseNoteDialog">
+          Add expense note
+        </v-btn>
         <v-btn
           prepend-icon="mdi-camera-plus"
           color="primary"
@@ -408,6 +458,24 @@ onBeforeUnmount(() => {
       <v-btn v-if="imageFile && actionError && !uploading" color="primary" class="mt-3" :disabled="preparingImage" @click="uploadReceipt">Retry upload</v-btn>
     </v-card>
 
+    <v-dialog v-model="expenseNoteDialogOpen" max-width="440">
+      <v-card>
+        <v-card-title>Add an expense note</v-card-title>
+        <v-card-text>
+          <div class="text-body-2 text-medium-emphasis mb-3">Save the expense details without attaching an image.</div>
+          <v-text-field v-model="expenseNoteDate" label="Date" type="date" required :disabled="creatingExpenseNote" />
+          <v-text-field v-model="expenseNoteDescription" label="Description" maxlength="500" required :disabled="creatingExpenseNote" />
+          <v-text-field v-model="expenseNoteAmount" label="Amount" prefix="$" type="number" min="0.01" step="0.01" required :disabled="creatingExpenseNote" />
+          <v-alert v-if="actionError && expenseNoteDialogOpen" type="error" variant="tonal">{{ actionError }}</v-alert>
+        </v-card-text>
+        <v-card-actions>
+          <v-spacer />
+          <v-btn :disabled="creatingExpenseNote" @click="expenseNoteDialogOpen = false">Cancel</v-btn>
+          <v-btn color="primary" :loading="creatingExpenseNote" @click="createExpenseNote">Save note</v-btn>
+        </v-card-actions>
+      </v-card>
+    </v-dialog>
+
     <v-alert v-if="loadError" type="error" variant="tonal" class="mb-4">
       {{ loadError }}
       <v-btn variant="text" @click="loadReceipts">Retry loading</v-btn>
@@ -435,18 +503,18 @@ onBeforeUnmount(() => {
         </v-card-actions>
       </v-card>
     </v-dialog>
-    <v-alert v-if="actionError && (!editingReceipt || (phone && !reviewOpen)) && !deleteOpen" type="error" variant="tonal" class="mb-4">{{ actionError }}</v-alert>
+    <v-alert v-if="actionError && !expenseNoteDialogOpen && (!editingReceipt || (phone && !reviewOpen)) && !deleteOpen" type="error" variant="tonal" class="mb-4">{{ actionError }}</v-alert>
     <div v-show="!phone || (!imageFile && !uploading)" class="d-flex flex-wrap ga-2 mb-3" aria-label="Receipt views">
       <v-btn :variant="view === 'pending' ? 'tonal' : 'text'" :aria-pressed="view === 'pending'" @click="view = 'pending'">Pending ({{ pendingCount }})</v-btn>
       <v-btn :variant="view === 'categorized' ? 'tonal' : 'text'" :aria-pressed="view === 'categorized'" @click="view = 'categorized'">Categorized ({{ receipts.length - pendingCount }})</v-btn>
       <v-btn variant="text" icon="mdi-refresh" aria-label="Refresh receipts" :disabled="loadingReceipts || saving || deleting" @click="loadReceipts" />
     </div>
     <p v-show="!phone || (!imageFile && !uploading)" class="text-body-2 text-medium-emphasis mb-4">
-      {{ view === 'pending' ? 'Unattached receipts, ready to match when you process pending expenses.' : 'Receipts attached to expenses. You can also review them from Expenses.' }}
+      {{ view === 'pending' ? 'Unattached receipts and expense notes, ready to match when you process pending expenses.' : 'Supplemental records attached to expenses. You can also review them from Expenses.' }}
     </p>
     <div class="receipt-layout">
       <v-card v-show="!phone || (!imageFile && !uploading)" class="pa-2">
-        <div class="text-subtitle-2 px-3 pt-2">{{ view === 'pending' ? 'Pending receipts' : 'Categorized receipts' }}</div>
+        <div class="text-subtitle-2 px-3 pt-2">{{ view === 'pending' ? 'Pending receipts and notes' : 'Categorized receipts and notes' }}</div>
         <div v-if="loadingReceipts" class="d-flex justify-center pa-6">
           <v-progress-circular indeterminate aria-label="Loading receipts" />
         </div>
@@ -457,14 +525,14 @@ onBeforeUnmount(() => {
             :data-receipt-id="receipt.id"
             :active="receipt.id === selectedId"
             :disabled="saving || deleting"
-            :title="receipt.merchantName || receipt.fileName"
+            :title="receipt.isExpenseNote ? receipt.description || 'Expense note' : receipt.merchantName || receipt.fileName"
             :subtitle="`${receipt.transactionDate ? new Date(receipt.transactionDate).toLocaleDateString() : 'Date not set'} · ${receipt.totalAmountCents == null ? 'Total not set' : formatCents(receipt.totalAmountCents)}`"
-            prepend-icon="mdi-receipt-text"
+            :prepend-icon="receipt.isExpenseNote ? 'mdi-note-text-outline' : 'mdi-receipt-text'"
             @click="openReceipt(receipt.id)"
           />
         </v-list>
         <div v-else-if="!loadError" class="text-body-2 text-medium-emphasis pa-4">
-          {{ view === 'pending' ? 'No pending receipts. Upload a receipt to get started, or find attached receipts in Categorized.' : 'No categorized receipts yet. Attach a receipt when processing a pending expense.' }}
+          {{ view === 'pending' ? 'No pending receipts. Add an expense note or upload a receipt, or find attached records in Categorized.' : 'No categorized receipts yet. No categorized expense notes either.' }}
         </div>
       </v-card>
 
@@ -475,7 +543,7 @@ onBeforeUnmount(() => {
           <v-btn variant="text" :disabled="saving || deleting" @click="backToList">Done</v-btn>
         </div>
         <div class="d-flex flex-wrap justify-space-between align-center ga-2 mb-2">
-          <div class="text-h6">{{ editingReceipt ? 'Edit receipt' : selectedReceipt.merchantName || 'Receipt' }}</div>
+          <div class="text-h6">{{ editingReceipt ? (selectedReceipt.isExpenseNote ? 'Edit expense note' : 'Edit receipt') : selectedReceipt.isExpenseNote ? selectedReceipt.description : selectedReceipt.merchantName || 'Receipt' }}</div>
           <v-chip size="small" variant="outlined">{{ selectedReceipt.isLinked ? 'Attached to expense' : selectedReceipt.processingStatus === 'processing' ? 'AI analyzing' : !selectedReceipt.transactionDate || selectedReceipt.totalAmountCents == null ? 'Missing details' : 'Ready to attach' }}</v-chip>
         </div>
         <div class="receipt-review-scroll">
@@ -488,14 +556,15 @@ onBeforeUnmount(() => {
         >
           {{ selectedReceipt.processingMessage }}
         </v-alert>
-        <v-expansion-panels v-if="phone" class="mb-4">
+        <v-expansion-panels v-if="phone && !selectedReceipt.isExpenseNote" class="mb-4">
           <v-expansion-panel title="Preview receipt image">
             <v-expansion-panel-text>
               <ReceiptPreview :receipt-id="selectedReceipt.id" :image-geometry="selectedReceipt.imageGeometry" :controls="editingReceipt" :editable="editingReceipt" :disabled="saving" :title="`Receipt from ${selectedReceipt.merchantName || selectedReceipt.fileName}`" @geometry="editedGeometry = $event; geometryChanged = true" @busy="adjustingImage = $event" />
             </v-expansion-panel-text>
           </v-expansion-panel>
         </v-expansion-panels>
-        <ReceiptPreview v-else :receipt-id="selectedReceipt.id" :image-geometry="selectedReceipt.imageGeometry" :controls="editingReceipt" :editable="editingReceipt" :disabled="saving" :title="`Receipt from ${selectedReceipt.merchantName || selectedReceipt.fileName}`" class="mb-4" @geometry="editedGeometry = $event; geometryChanged = true" @busy="adjustingImage = $event" />
+        <ReceiptPreview v-else-if="!selectedReceipt.isExpenseNote" :receipt-id="selectedReceipt.id" :image-geometry="selectedReceipt.imageGeometry" :controls="editingReceipt" :editable="editingReceipt" :disabled="saving" :title="`Receipt from ${selectedReceipt.merchantName || selectedReceipt.fileName}`" class="mb-4" @geometry="editedGeometry = $event; geometryChanged = true" @busy="adjustingImage = $event" />
+        <v-alert v-else type="info" variant="tonal" class="mb-4">This expense note has no image attached.</v-alert>
         <template v-if="editingReceipt">
         <v-alert v-if="selectedReceipt.processingStatus === 'processing'" type="info" variant="tonal" class="mb-3">
           AI is still analyzing. You can enter and save corrections now; saved corrections take priority over AI.
@@ -503,15 +572,15 @@ onBeforeUnmount(() => {
         <div class="text-body-2 mb-3">Review AI suggestions below. Corrections are saved only when you select Save corrections. {{ phone ? 'Back and Done keep unsaved drafts on this page, including while switching receipts.' : 'Drafts stay here while switching receipts.' }}</div>
         <v-alert v-if="actionError && !deleteOpen" type="error" variant="tonal" tabindex="-1" class="receipt-action-error mb-3">{{ actionError }}</v-alert>
         <div class="d-flex flex-column ga-2">
-          <v-text-field v-model="merchantName" label="Location / merchant" maxlength="300" hide-details />
-          <v-text-field v-model="description" label="Expense description (optional)" maxlength="500" hide-details />
+          <v-text-field v-if="!selectedReceipt.isExpenseNote" v-model="merchantName" label="Location / merchant" maxlength="300" hide-details />
+          <v-text-field v-model="description" :label="selectedReceipt.isExpenseNote ? 'Description' : 'Expense description (optional)'" maxlength="500" hide-details />
           <v-text-field v-model="transactionDate" label="Date" type="date" hide-details />
           <v-text-field v-model="total" label="Total amount" prefix="$" type="number" min="0" step="0.01" hide-details />
-          <div class="d-flex align-center justify-space-between mt-2">
+          <div v-if="!selectedReceipt.isExpenseNote" class="d-flex align-center justify-space-between mt-2">
             <span class="text-subtitle-2">Line items (optional)</span>
             <v-btn size="small" variant="text" prepend-icon="mdi-plus" @click="addLineItem">Add line</v-btn>
           </div>
-          <div v-for="(line, index) in lineItems" :key="index" class="receipt-line">
+          <div v-for="(line, index) in selectedReceipt.isExpenseNote ? [] : lineItems" :key="index" class="receipt-line">
             <v-text-field v-model="line.description" label="Description" maxlength="500" density="compact" hide-details />
             <v-text-field
               v-model="line.amount"
@@ -542,23 +611,23 @@ onBeforeUnmount(() => {
         </div>
         </div>
           <div v-if="editingReceipt" class="receipt-save-actions d-flex flex-wrap justify-space-between ga-2">
-            <v-btn color="error" variant="text" :disabled="saving || deleting" @click="actionError = ''; deleteOpen = true">Delete receipt</v-btn>
+            <v-btn color="error" variant="text" :disabled="saving || deleting" @click="actionError = ''; deleteOpen = true">Delete {{ selectedReceipt.isExpenseNote ? 'expense note' : 'receipt' }}</v-btn>
             <v-btn :disabled="saving" @click="editingReceipt = false; adjustingImage = false">Done editing</v-btn>
             <v-btn color="primary" :loading="saving" :disabled="adjustingImage" @click="saveReceipt">Save corrections</v-btn>
           </div>
-          <v-btn v-else variant="text" prepend-icon="mdi-pencil" @click="editingReceipt = true; nextTick(focusReview)">Edit receipt</v-btn>
+          <v-btn v-else variant="text" prepend-icon="mdi-pencil" @click="editingReceipt = true; nextTick(focusReview)">Edit {{ selectedReceipt.isExpenseNote ? 'expense note' : 'receipt' }}</v-btn>
           <v-dialog v-model="deleteOpen" max-width="460" :persistent="deleting">
             <v-card>
-              <v-card-title class="text-wrap">Delete receipt?</v-card-title>
+              <v-card-title class="text-wrap">Delete {{ selectedReceipt.isExpenseNote ? 'expense note' : 'receipt' }}?</v-card-title>
               <v-card-text>
-                <p v-if="selectedReceipt?.isLinked">Permanently delete {{ selectedReceipt.merchantName || selectedReceipt.fileName }} and its original image? Expense data, including all amounts, categories, and descriptions, will be kept. Only the receipt and its attachment links will be removed. This cannot be undone.</p>
-                <p v-else>Delete {{ selectedReceipt?.merchantName || selectedReceipt?.fileName }} and its original image permanently? This cannot be undone.</p>
+                <p v-if="selectedReceipt?.isLinked">Permanently delete {{ selectedReceipt.isExpenseNote ? selectedReceipt.description : selectedReceipt.merchantName || selectedReceipt.fileName }}{{ selectedReceipt.isExpenseNote ? '' : ' and its original image' }}? Expense data, including all amounts, categories, and descriptions, will be kept. Only the supplemental record and its attachment link will be removed. This cannot be undone.</p>
+                <p v-else>Delete {{ selectedReceipt?.isExpenseNote ? selectedReceipt.description : selectedReceipt?.merchantName || selectedReceipt?.fileName }}{{ selectedReceipt?.isExpenseNote ? '' : ' and its original image' }} permanently? This cannot be undone.</p>
                 <v-alert v-if="actionError" type="error" variant="tonal" class="mt-3">{{ actionError }}</v-alert>
               </v-card-text>
               <v-card-actions class="flex-wrap">
                 <v-spacer />
                 <v-btn :disabled="deleting" @click="deleteOpen = false">Cancel</v-btn>
-                <v-btn color="error" :loading="deleting" @click="deleteReceipt">Delete receipt</v-btn>
+                <v-btn color="error" :loading="deleting" @click="deleteReceipt">Delete {{ selectedReceipt?.isExpenseNote ? 'expense note' : 'receipt' }}</v-btn>
               </v-card-actions>
             </v-card>
           </v-dialog>

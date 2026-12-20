@@ -16,7 +16,7 @@ partial class BudgetWebContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261124224437_AddReceiptDescription";
+    public override string LastMigrationId => "20261220060349_AddExpenseNoteSupport";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -331,7 +331,6 @@ partial class BudgetWebContextModelSnapshot : ModelSnapshot
                 SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
                 b.Property<string>("BlobName")
-                    .IsRequired()
                     .HasMaxLength(500)
                     .HasColumnType("nvarchar(500)");
 
@@ -352,6 +351,9 @@ partial class BudgetWebContextModelSnapshot : ModelSnapshot
                 b.Property<string>("ImageGeometryJson")
                     .HasMaxLength(1024)
                     .HasColumnType("nvarchar(1024)");
+
+                b.Property<bool>("IsExpenseNote")
+                    .HasColumnType("bit");
 
                 b.Property<string>("MerchantName")
                     .HasMaxLength(300)
