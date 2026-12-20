@@ -194,6 +194,11 @@ It is saved with the receipt, even if extraction fails, and cleared from capture
 upload. Failed uploads retain it for retry. Change it later under **Edit receipt**.
 Apply the `AddReceiptDescription` database migration before deploying this update.
 
+For expenses without an image, choose **Add expense note** on the Receipts page and enter a
+description, date (defaulting to local today), and positive amount. Notes use the same matching,
+attachment, editing, and deletion workflow as receipts. Pending expenses indicate whether matching
+receipts or notes exist. Apply the `AddExpenseNoteSupport` database migration before deploying.
+
 When processing a pending debit, the compact **Receipt (optional)** section is collapsed by default
 when there are no matches and opens automatically when suggestions are found. Expand it to
 select one suggested receipt, **Browse all pending receipts**

@@ -115,6 +115,33 @@ describe('Receipts page', () => {
     URL.revokeObjectURL = vi.fn()
   })
 
+  it('creates an image-free expense note with today as the default date', async () => {
+    const today = new Date()
+    const localDate = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`
+    api.post.mockResolvedValue(receipt({
+      id: 9, isExpenseNote: true, description: 'Parking', merchantName: null,
+      fileName: 'Expense note', transactionDate: `${localDate}T00:00:00`,
+      totalAmountCents: 1250, lineItems: [], processingStatus: 'reviewed',
+    }))
+    const wrapper = await mountPage()
+    await wrapper.findAll('button').find(button => button.text() === 'Add expense note')!.trigger('click')
+    const date = document.querySelector<HTMLInputElement>('.v-overlay--active input[type="date"]')!
+    expect(date.value).toBe(localDate)
+    await clickDialogButton('Save note')
+    expect(api.post).not.toHaveBeenCalled()
+    const description = document.querySelector<HTMLInputElement>('.v-overlay--active input[maxlength="500"]')!
+    description.value = '  Parking  '
+    description.dispatchEvent(new Event('input', { bubbles: true }))
+    const amount = document.querySelector<HTMLInputElement>('.v-overlay--active input[type="number"]')!
+    amount.value = '12.50'
+    amount.dispatchEvent(new Event('input', { bubbles: true }))
+    await clickDialogButton('Save note')
+    expect(api.post).toHaveBeenCalledWith('/api/receipts/notes', { date: localDate, description: 'Parking', amountCents: 1250 })
+    expect(wrapper.find('[data-receipt-id="9"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('This expense note has no image attached.')
+    expect(api.download).not.toHaveBeenCalled()
+  })
+
   it('drills into phone review and preserves drafts when returning to the list and switching receipts', async () => {
     vi.stubGlobal('innerWidth', 390)
     api.get.mockResolvedValue([receipt(), receipt({ id: 2, merchantName: 'Second shop' })])
@@ -637,6 +664,18 @@ describe('Receipts page', () => {
     await flushPromises()
     return wrapper
   }
+
+  it('selects an expense note, pre-fills its description and never requests an image', async () => {
+    api.get.mockResolvedValue([receipt({ id: 9, isExpenseNote: true, description: 'Taxi fare', merchantName: null, lineItems: [] })])
+    await conversionDialog()
+    expect(document.body.textContent).toContain('Expense note: Taxi fare')
+    await selectReceipt('9')
+    expect(document.querySelector<HTMLInputElement>('.v-overlay--active input[value="Taxi fare"]')).not.toBeNull()
+    expect([...document.querySelectorAll('button')].some(button => button.textContent?.includes('View receipt'))).toBe(false)
+    expect(api.download).not.toHaveBeenCalled()
+    await clickDialogButton('Apply')
+    expect(api.post).toHaveBeenCalledWith('/api/pending-expenses/10/convert', expect.objectContaining({ receiptId: 9, description: 'Taxi fare' }))
+  })
 
   it('orders conversion amount and calculator before category and delete', async () => {
     await conversionDialog()

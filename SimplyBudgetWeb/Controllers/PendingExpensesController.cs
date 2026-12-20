@@ -64,7 +64,34 @@ public class PendingExpensesController(
                     .ThenBy(x => x.ID)
                     .ToListAsync();
 
-                return items.Select(ToDto).ToArray();
+                var matchingSupplementalRecords = Array.Empty<Receipt>();
+                var debits = items.Where(x => x.IsDebit).ToArray();
+                if (debits.Length > 0)
+                {
+                    var amounts = debits.Select(x => x.Amount).Distinct().ToArray();
+                    var earliestDate = debits.Min(x => ReceiptMatchWindow.Start(x.Date));
+                    var latestDate = debits.Max(x => ReceiptMatchWindow.End(x.Date));
+                    var linkedReceiptIds = context.ReceiptExpenseLinks.Select(x => x.ReceiptId);
+                    matchingSupplementalRecords = await context.Receipts
+                        .Where(x => x.TotalAmountCents.HasValue &&
+                            amounts.Contains(x.TotalAmountCents.Value) &&
+                            x.TransactionDate >= earliestDate && x.TransactionDate <= latestDate &&
+                            !linkedReceiptIds.Contains(x.Id))
+                        .ToArrayAsync();
+                }
+
+                return items.Select(item =>
+                {
+                    if (!item.IsDebit)
+                        return ToDto(item);
+                    var matches = matchingSupplementalRecords.Where(record =>
+                        ReceiptMatchWindow.IsMatch(record.TransactionDate, record.TotalAmountCents, item.Date, item.Amount));
+                    return ToDto(item) with
+                    {
+                        HasMatchingReceipt = matches.Any(record => !record.IsExpenseNote),
+                        HasMatchingExpenseNote = matches.Any(record => record.IsExpenseNote),
+                    };
+                }).ToArray();
             });
     }
 
@@ -92,7 +119,7 @@ public class PendingExpensesController(
             .FirstOrDefaultAsync(x => x.ID == id);
         if (pending is null) return NotFound();
 
-        return ToDto(pending);
+        return await ToDtoWithMatchesAsync(pending);
     }
 
     [HttpPut("{id}")]
@@ -136,7 +163,7 @@ public class PendingExpensesController(
             ? await context.PendingExpenseAssignees.FindAsync(request.AssigneeId.Value)
             : null;
 
-        return ToDto(pending);
+        return await ToDtoWithMatchesAsync(pending);
     }
 
     [HttpDelete("{id}")]
@@ -300,7 +327,8 @@ public class PendingExpensesController(
             return Conflict(ConcurrencyConflictMessage);
         }
 
-        var changedMonths = new[] { pending.Date, item.Date };
+        var changedMonths = new[] { pending.Date, item.Date }
+            .Concat(receipt is null ? [] : ReceiptMatchWindow.AffectedMonths(receipt.TransactionDate));
         monthDataCache.InvalidateMonths(changedMonths);
         await budgetMonthUpdates.NotifyMonthsUpdated(changedMonths);
         return StatusCode(201);
@@ -308,6 +336,26 @@ public class PendingExpensesController(
 
     private static string BuildCacheVariant(string? search, int? assigneeId)
         => $"search={search ?? string.Empty};assigneeId={assigneeId?.ToString() ?? string.Empty}";
+
+    private async Task<PendingExpenseDto> ToDtoWithMatchesAsync(PendingExpense pending)
+    {
+        if (!pending.IsDebit)
+            return ToDto(pending);
+        var start = ReceiptMatchWindow.Start(pending.Date);
+        var end = ReceiptMatchWindow.End(pending.Date);
+        var linkedReceiptIds = context.ReceiptExpenseLinks.Select(x => x.ReceiptId);
+        var matches = await context.Receipts
+            .Where(x => x.TotalAmountCents == pending.Amount &&
+                x.TransactionDate >= start && x.TransactionDate <= end &&
+                !linkedReceiptIds.Contains(x.Id))
+            .Select(x => x.IsExpenseNote)
+            .ToArrayAsync();
+        return ToDto(pending) with
+        {
+            HasMatchingReceipt = matches.Contains(false),
+            HasMatchingExpenseNote = matches.Contains(true),
+        };
+    }
 
     private static PendingExpenseDto ToDto(PendingExpense p) => new(
         Id: p.ID,
@@ -372,7 +420,9 @@ public record PendingExpenseDto(
     string? AssigneeName,
     int? SuggestedCategoryId,
     string? SuggestedCategoryName,
-    string? SuggestedCategoryDescription
+    string? SuggestedCategoryDescription,
+    bool HasMatchingReceipt = false,
+    bool HasMatchingExpenseNote = false
 );
 
 public record OldestPendingExpenseMonthDto(DateTime? Month);
