@@ -1,15 +1,17 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.DependencyInjection;
-using SimplyBudgetShared.Data;
-using SimplyBudgetWeb.Data;
 
 using Azure;
 using Azure.Identity;
 
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+using SimplyBudgetShared.Data;
+
 using SimplyBudgetWeb.Controllers;
+using SimplyBudgetWeb.Data;
 using SimplyBudgetWeb.Services;
 
 namespace SimplyBudgetWeb.Core.Tests.Integration;
@@ -123,6 +125,24 @@ public class ReceiptsApiTests
         await Assert.That(updated.ImageGeometry!.ToJson()).IsEqualTo(GeometryJson);
         var persisted = await client.GetFromJsonAsync<ReceiptDto>($"/api/receipts/{created.Id}");
         await Assert.That(persisted!.ImageGeometry!.ToJson()).IsEqualTo(GeometryJson);
+        await Assert.That(factory.ImageStore.Blobs.Single().Value).IsEquivalentTo(JpegBytes);
+
+        var adjustedGeometry = new ReceiptImageGeometry(1, [
+            new(0.1, 0.1), new(0.9, 0.1), new(0.9, 0.9), new(0.1, 0.9),
+        ]);
+        var adjustment = await client.PutAsJsonAsync($"/api/receipts/{created.Id}", new
+        {
+            merchantName = updated.MerchantName,
+            transactionDate = updated.TransactionDate,
+            totalAmountCents = updated.TotalAmountCents,
+            notes = updated.Notes,
+            lineItems = updated.LineItems,
+            imageGeometry = adjustedGeometry,
+            updateImageGeometry = true,
+        });
+        await Assert.That(adjustment.StatusCode).IsEqualTo(HttpStatusCode.OK);
+        persisted = await client.GetFromJsonAsync<ReceiptDto>($"/api/receipts/{created.Id}");
+        await Assert.That(persisted!.ImageGeometry!.ToJson()).IsEqualTo(adjustedGeometry.ToJson());
         await Assert.That(factory.ImageStore.Blobs.Single().Value).IsEquivalentTo(JpegBytes);
     }
 
@@ -515,13 +535,17 @@ public class ReceiptsApiTests
             var category = new ExpenseCategory { Name = "Food", CurrentBalance = 10000 };
             var pending = new PendingExpense
             {
-                Date = new DateTime(2026, 3, 4), Description = "Bank merchant", Amount = 1250,
+                Date = new DateTime(2026, 3, 4),
+                Description = "Bank merchant",
+                Amount = 1250,
                 IsDebit = invalidLink != "credit",
             };
             var receipt = new Receipt
             {
-                FileName = "receipt.jpg", BlobName = "receipt.jpg",
-                TotalAmountCents = 1250, TransactionDate = pending.Date,
+                FileName = "receipt.jpg",
+                BlobName = "receipt.jpg",
+                TotalAmountCents = 1250,
+                TransactionDate = pending.Date,
             };
             db.ExpenseCategories.Add(category);
             db.PendingExpenses.Add(pending);
@@ -652,5 +676,176 @@ public class ReceiptsApiTests
         await Assert.That(await verificationDb.ExpenseCategories.CountAsync()).IsEqualTo(1);
         await Assert.That(await verificationDb.ReceiptExpenseLinks.CountAsync()).IsEqualTo(0);
         await Assert.That(await verificationDb.Receipts.CountAsync()).IsEqualTo(0);
+    }
+
+    [Test]
+    [Arguments("missing-date")]
+    [Arguments("missing-description")]
+    [Arguments("missing-amount")]
+    [Arguments("invalid-date")]
+    [Arguments("empty-description")]
+    [Arguments("too-long-description")]
+    [Arguments("zero-amount")]
+    public async Task CreateExpenseNote_RejectsMissingOrInvalidRequiredFields(string invalidField)
+    {
+        var (factory, client) = await CreateAsync();
+        using var _ = factory;
+
+        object request = invalidField switch
+        {
+            "missing-date" => new { description = "Lunch", amountCents = 1250 },
+            "missing-description" => new { date = "2026-03-04", amountCents = 1250 },
+            "missing-amount" => new { date = "2026-03-04", description = "Lunch" },
+            "invalid-date" => new { date = "not-a-date", description = "Lunch", amountCents = 1250 },
+            "empty-description" => new { date = "2026-03-04", description = " ", amountCents = 1250 },
+            "too-long-description" => new { date = "2026-03-04", description = new string('x', 301), amountCents = 1250 },
+            "zero-amount" => new { date = "2026-03-04", description = "Lunch", amountCents = 0 },
+            _ => throw new ArgumentOutOfRangeException(nameof(invalidField)),
+        };
+
+        var response = await client.PostAsJsonAsync("/api/receipts/notes", request);
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BudgetWebContext>();
+        await Assert.That(await db.Receipts.CountAsync()).IsEqualTo(0);
+        await Assert.That(factory.ImageStore.Blobs.Count).IsEqualTo(0);
+    }
+
+    [Test]
+    public async Task ExpenseNote_MatchesAndProcessesAsSupplementalInformationWithoutAnImage()
+    {
+        var (factory, client) = await CreateAsync();
+        using var _ = factory;
+        var create = await client.PostAsJsonAsync("/api/receipts/notes", new CreateExpenseNoteRequest(
+            new DateTime(2026, 3, 4), "  Team lunch  ", 1250));
+
+        await Assert.That(create.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var note = (await create.Content.ReadFromJsonAsync<ReceiptDto>())!;
+        await Assert.That(note.IsExpenseNote).IsTrue();
+        await Assert.That(note.MerchantName).IsEqualTo("Team lunch");
+        await Assert.That(note.TransactionDate).IsEqualTo(new DateTime(2026, 3, 4));
+        await Assert.That(note.TotalAmountCents).IsEqualTo(1250);
+        await Assert.That(note.ProcessingStatus).IsEqualTo("reviewed");
+        await Assert.That(note.LineItems).IsEmpty();
+        await Assert.That(factory.ImageStore.Blobs.Count).IsEqualTo(0);
+        await Assert.That(factory.Analyzer.Started.Task.IsCompleted).IsFalse();
+
+        var image = await client.GetAsync($"/api/receipts/{note.Id}/image");
+        await Assert.That(image.StatusCode).IsEqualTo(HttpStatusCode.NotFound);
+
+        int categoryId;
+        int pendingId;
+        int receiptOnlyPendingId;
+        string version;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BudgetWebContext>();
+            var category = new ExpenseCategory { Name = "Dining", CurrentBalance = 10000 };
+            var pending = new PendingExpense
+            {
+                Date = new DateTime(2026, 3, 9),
+                Description = "Lunch charge",
+                Amount = 1250,
+                IsDebit = true,
+            };
+            var receipt = new Receipt
+            {
+                FileName = "receipt.jpg",
+                BlobName = "receipt.jpg",
+                MerchantName = "Cafe",
+                TransactionDate = new DateTime(2026, 3, 4),
+                TotalAmountCents = 1250,
+            };
+            var receiptOnly = new Receipt
+            {
+                FileName = "another-receipt.jpg",
+                BlobName = "another-receipt.jpg",
+                MerchantName = "Market",
+                TransactionDate = new DateTime(2026, 3, 4),
+                TotalAmountCents = 800,
+            };
+            var marketPending = new PendingExpense
+            {
+                Date = new DateTime(2026, 3, 4),
+                Description = "Market charge",
+                Amount = 800,
+                IsDebit = true,
+            };
+            db.ExpenseCategories.Add(category);
+            db.PendingExpenses.Add(pending);
+            db.PendingExpenses.Add(marketPending);
+            db.Receipts.AddRange(receipt, receiptOnly);
+            await db.SaveChangesAsync();
+            categoryId = category.ID;
+            pendingId = pending.ID;
+            receiptOnlyPendingId = marketPending.ID;
+            version = Convert.ToBase64String(pending.Version);
+        }
+
+        var matches = await client.GetFromJsonAsync<ReceiptDto[]>("/api/receipts/matches?amount=1250&date=2026-03-09");
+        var matchingRecords = matches!;
+        await Assert.That(matchingRecords.Select(match => match.Id).ToArray())
+            .IsEquivalentTo([note.Id, matchingRecords.Single(match => !match.IsExpenseNote).Id]);
+
+        var pendingList = await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01");
+        var pendingRecords = pendingList!;
+        var matchingPending = pendingRecords.Single(item => item.Id == pendingId);
+        await Assert.That(matchingPending.HasMatchingExpenseNote).IsTrue();
+        await Assert.That(matchingPending.HasMatchingReceipt).IsTrue();
+        var receiptOnlyPending = pendingRecords.Single(item => item.Id == receiptOnlyPendingId);
+        await Assert.That(receiptOnlyPending.HasMatchingExpenseNote).IsFalse();
+        await Assert.That(receiptOnlyPending.HasMatchingReceipt).IsTrue();
+
+        var invalidUpdate = await client.PutAsJsonAsync($"/api/receipts/{note.Id}", new ReceiptUpdateRequest(
+            MerchantName: null,
+            TransactionDate: null,
+            TotalAmountCents: null,
+            Notes: null,
+            LineItems: []));
+        await Assert.That(invalidUpdate.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
+
+        var conversion = await client.PostAsJsonAsync($"/api/pending-expenses/{pendingId}/convert", new ConvertPendingExpenseRequest(
+            "Lunch charge", new DateTime(2026, 3, 9), [new ConvertPendingExpenseItemRequest(categoryId, 1250)], version,
+            ReceiptId: note.Id));
+        await Assert.That(conversion.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var history = await client.GetFromJsonAsync<HistoryItemDto[]>("/api/history?month=2026-03-01");
+        var historyItems = history!;
+        await Assert.That(historyItems.Single().Receipt!.IsExpenseNote).IsTrue();
+        await Assert.That(historyItems.Single().Receipt!.IsLinked).IsTrue();
+
+        int nextPendingId;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BudgetWebContext>();
+            var nextPending = new PendingExpense
+            {
+                Date = new DateTime(2026, 3, 9),
+                Description = "Another lunch charge",
+                Amount = 1250,
+                IsDebit = true,
+            };
+            db.PendingExpenses.Add(nextPending);
+            await db.SaveChangesAsync();
+            nextPendingId = nextPending.ID;
+        }
+
+        var afterConversion = (await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01"))!
+            .Single(item => item.Id == nextPendingId);
+        await Assert.That(afterConversion.HasMatchingExpenseNote).IsFalse();
+        await Assert.That(afterConversion.HasMatchingReceipt).IsTrue();
+        await Assert.That((await client.DeleteAsync($"/api/history/{historyItems.Single().Id}")).StatusCode)
+            .IsEqualTo(HttpStatusCode.NoContent);
+
+        var afterHistoryDelete = (await client.GetFromJsonAsync<PendingExpenseDto[]>("/api/pending-expenses?month=2026-03-01"))!
+            .Single(item => item.Id == nextPendingId);
+        await Assert.That(afterHistoryDelete.HasMatchingExpenseNote).IsTrue();
+        await Assert.That(afterHistoryDelete.HasMatchingReceipt).IsTrue();
+
+        var delete = await client.DeleteAsync($"/api/receipts/{note.Id}");
+        await Assert.That(delete.StatusCode).IsEqualTo(HttpStatusCode.NoContent);
+        await Assert.That(factory.ImageStore.Blobs.Count).IsEqualTo(0);
+        var historyAfterDelete = await client.GetFromJsonAsync<HistoryItemDto[]>("/api/history?month=2026-03-01");
+        await Assert.That(historyAfterDelete).IsEmpty();
     }
 }

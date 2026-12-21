@@ -69,9 +69,10 @@ const otherPendingReceipts = computed(() =>
 )
 const availableReceipts = computed(() => uniqueUnlinked([...receiptMatches.value, ...pendingReceipts.value]))
 const selectedReceipt = computed(() => availableReceipts.value.find(receipt => receipt.id === receiptId.value) ?? null)
+const supplementalLabel = (receipt: ReceiptDto) => receipt.isExpenseNote ? 'Expense note' : 'Receipt'
 const receiptSummary = computed(() => {
   const selected = availableReceipts.value.find(receipt => receipt.id === receiptId.value)
-  if (selected) return selected.merchantName || selected.fileName
+  if (selected) return `${supplementalLabel(selected)}: ${selected.merchantName || selected.fileName}`
   if (receiptMatchError.value) return 'Could not check matches'
   if (loadingReceiptMatches.value) return 'Checking matches...'
   const count = receiptMatches.value.length
@@ -353,7 +354,7 @@ async function submit() {
   if (!props.pendingExpense || !canSubmit.value) return
   if (receiptId.value !== null && !availableReceipts.value.some(receipt => receipt.id === receiptId.value)) {
     receiptId.value = null
-    snackbar.enqueueSnackbar('That receipt is no longer available. Select another receipt or apply without one.', { variant: 'error' })
+    snackbar.enqueueSnackbar('That supplemental record is no longer available. Select another record or apply without one.', { variant: 'error' })
     return
   }
   submitting.value = true
@@ -453,14 +454,14 @@ async function saveNote() {
               </v-expansion-panel-title>
               <v-expansion-panel-text>
                 <p class="text-caption text-medium-emphasis">
-                  Suggestions match the total and are within five days. Browse all receipts if AI missed the details.
+                  Suggestions include receipts and expense notes with the same total within five days. Browse all pending records for other supplemental information.
                 </p>
                 <v-alert v-if="receiptMatchError" type="error" variant="tonal" class="mt-2">
                   {{ receiptMatchError }}
                   <v-btn variant="text" @click="loadReceiptMatches">Retry matches</v-btn>
                 </v-alert>
                 <v-radio-group v-model="receiptId" density="compact" hide-details @update:model-value="receiptChosen = true">
-                  <v-radio :value="null" label="No receipt" density="compact" />
+                  <v-radio :value="null" label="No supplemental record" density="compact" />
                   <div v-if="receiptMatches.length" class="text-caption">Suggested matches</div>
                   <v-radio
                     v-for="receipt in receiptMatches"
@@ -470,6 +471,7 @@ async function saveNote() {
                   >
                     <template #label>
                       <span class="receipt-label">
+                        <strong>{{ supplementalLabel(receipt) }}:</strong>
                         {{ receipt.merchantName || receipt.fileName }}
                         · {{ receipt.transactionDate ? new Date(receipt.transactionDate).toLocaleDateString() : 'Date not set' }}
                         · {{ receipt.totalAmountCents == null ? 'Total not set' : formatCents(receipt.totalAmountCents) }}
@@ -477,13 +479,14 @@ async function saveNote() {
                     </template>
                   </v-radio>
                   <div v-if="!receiptMatches.length && !loadingReceiptMatches && !receiptMatchError" class="text-body-2 text-medium-emphasis mt-2">
-                    No matching pending receipts.
+                    No matching pending receipts or notes.
                   </div>
                   <template v-if="browsingReceipts">
                     <div class="text-subtitle-2 mt-3">Other pending receipts</div>
                     <v-radio v-for="receipt in otherPendingReceipts" :key="receipt.id" :value="receipt.id" density="compact">
                       <template #label>
                         <span class="receipt-label">
+                            <strong>{{ supplementalLabel(receipt) }}:</strong>
                           {{ receipt.merchantName || receipt.fileName }}
                           · {{ receipt.transactionDate ? new Date(receipt.transactionDate).toLocaleDateString() : 'Date not set' }}
                           · {{ receipt.totalAmountCents == null ? 'Total not set' : formatCents(receipt.totalAmountCents) }}
@@ -491,7 +494,7 @@ async function saveNote() {
                       </template>
                     </v-radio>
                     <div v-if="!otherPendingReceipts.length && !loadingPendingReceipts && !pendingReceiptError" class="text-body-2 text-medium-emphasis mt-2">
-                      No other pending receipts.
+                      No other pending records.
                     </div>
                   </template>
                 </v-radio-group>
@@ -499,10 +502,10 @@ async function saveNote() {
                 <div class="d-flex flex-wrap ga-1">
                   <v-btn variant="text" size="small" :disabled="loadingReceiptMatches" @click="loadReceiptMatches">Refresh matches</v-btn>
                   <v-btn variant="text" size="small" :loading="loadingPendingReceipts" :disabled="loadingPendingReceipts" @click="browsePendingReceipts">
-                    {{ browsingReceipts ? 'Refresh all pending receipts' : 'Browse all pending receipts' }}
+                    {{ browsingReceipts ? 'Refresh all pending records' : 'Browse all pending records' }}
                   </v-btn>
                   <v-btn
-                    v-if="receiptId !== null"
+                    v-if="receiptId !== null && !selectedReceipt?.isExpenseNote"
                     variant="text"
                     size="small"
                     @click="previewReceiptId = previewReceiptId === receiptId ? null : receiptId"

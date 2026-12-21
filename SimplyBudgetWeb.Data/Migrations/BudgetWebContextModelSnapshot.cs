@@ -326,7 +326,6 @@ namespace SimplyBudgetWeb.Data.Migrations
                     SqlServerPropertyBuilderExtensions.UseIdentityColumn(b.Property<int>("Id"));
 
                     b.Property<string>("BlobName")
-                        .IsRequired()
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
@@ -343,6 +342,9 @@ namespace SimplyBudgetWeb.Data.Migrations
                     b.Property<string>("ImageGeometryJson")
                         .HasMaxLength(1024)
                         .HasColumnType("nvarchar(1024)");
+
+                    b.Property<bool>("IsExpenseNote")
+                        .HasColumnType("bit");
 
                     b.Property<string>("MerchantName")
                         .HasMaxLength(300)

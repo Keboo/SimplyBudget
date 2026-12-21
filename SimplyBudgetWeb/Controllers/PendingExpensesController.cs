@@ -64,7 +64,37 @@ public class PendingExpensesController(
                     .ThenBy(x => x.ID)
                     .ToListAsync();
 
-                return items.Select(ToDto).ToArray();
+                var matchingSupplementalRecords = Array.Empty<Receipt>();
+                var debits = items.Where(x => x.IsDebit).ToArray();
+                if (debits.Length > 0)
+                {
+                    var amounts = debits.Select(x => x.Amount).Distinct().ToArray();
+                    var earliestDate = debits.Min(x => ReceiptMatchWindow.Start(x.Date));
+                    var latestDate = debits.Max(x => ReceiptMatchWindow.End(x.Date));
+                    var linkedReceiptIds = context.ReceiptExpenseLinks.Select(x => x.ReceiptId);
+                    matchingSupplementalRecords = await context.Receipts
+                        .Where(x =>
+                            x.TotalAmountCents.HasValue &&
+                            amounts.Contains(x.TotalAmountCents.Value) &&
+                            x.TransactionDate >= earliestDate &&
+                            x.TransactionDate <= latestDate &&
+                            !linkedReceiptIds.Contains(x.Id))
+                        .ToArrayAsync();
+                }
+
+                return items.Select(item =>
+                {
+                    if (!item.IsDebit)
+                        return ToDto(item);
+
+                    var matches = matchingSupplementalRecords.Where(record =>
+                        ReceiptMatchWindow.IsMatch(record.TransactionDate, record.TotalAmountCents, item.Date, item.Amount));
+                    return ToDto(item) with
+                    {
+                        HasMatchingReceipt = matches.Any(record => !record.IsExpenseNote),
+                        HasMatchingExpenseNote = matches.Any(record => record.IsExpenseNote),
+                    };
+                }).ToArray();
             });
     }
 
@@ -300,7 +330,8 @@ public class PendingExpensesController(
             return Conflict(ConcurrencyConflictMessage);
         }
 
-        var changedMonths = new[] { pending.Date, item.Date };
+        var changedMonths = new[] { pending.Date, item.Date }
+            .Concat(receipt is null ? [] : ReceiptMatchWindow.AffectedMonths(receipt.TransactionDate));
         monthDataCache.InvalidateMonths(changedMonths);
         await budgetMonthUpdates.NotifyMonthsUpdated(changedMonths);
         return StatusCode(201);
@@ -372,7 +403,9 @@ public record PendingExpenseDto(
     string? AssigneeName,
     int? SuggestedCategoryId,
     string? SuggestedCategoryName,
-    string? SuggestedCategoryDescription
+    string? SuggestedCategoryDescription,
+    bool HasMatchingReceipt = false,
+    bool HasMatchingExpenseNote = false
 );
 
 public record OldestPendingExpenseMonthDto(DateTime? Month);

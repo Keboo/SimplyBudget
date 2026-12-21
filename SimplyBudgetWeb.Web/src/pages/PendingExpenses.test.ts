@@ -54,6 +54,20 @@ describe('phone pending review', () => {
     expect(api.put).toHaveBeenCalledWith('/api/pending-expenses/7', { assigneeId: null, notes: 'Check receipt', version: 'original-version' })
     expect(wrapper.text()).toContain('Assigned to: Unassigned')
   })
+  it('visibly and accessibly identifies matching receipts and expense notes', async () => {
+    api.get.mockImplementation(async (url: string) => {
+      if (url.startsWith('/api/pending-expenses?')) {
+        return [{ ...item, hasMatchingReceipt: true, hasMatchingExpenseNote: true }]
+      }
+      if (url === '/api/assignees') return [{ id: 1, name: item.assigneeName }]
+      return []
+    })
+
+    const wrapper = await setup()
+
+    expect(wrapper.get('[aria-label="Matching supplemental information: receipt, expense note"]').text())
+      .toContain('Matching: receipt and expense note')
+  })
   it('requires confirmation before bulk rules or deletion can run', async () => {
     await setup()
     await click('Manage')

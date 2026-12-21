@@ -363,11 +363,11 @@ function onDialogSuccess() {
             <v-btn
               v-if="item.receipt"
               variant="text"
-              prepend-icon="mdi-receipt-text"
+              :prepend-icon="item.receipt.isExpenseNote ? 'mdi-note-text-outline' : 'mdi-receipt-text'"
               class="mt-1"
               @click.stop="openReceipt(item.receipt)"
             >
-              View receipt
+              View {{ item.receipt.isExpenseNote ? 'expense note' : 'receipt' }}
             </v-btn>
           </v-list-item-subtitle>
           <template #append>
@@ -462,13 +462,14 @@ function onDialogSuccess() {
 
     <v-dialog v-model="receiptDialogOpen" max-width="700" @update:model-value="(open: boolean) => !open && closeReceipt()">
       <v-card>
-        <v-card-title class="text-wrap">{{ receiptToView?.merchantName ?? 'Receipt' }}</v-card-title>
+        <v-card-title class="text-wrap">{{ receiptToView?.merchantName ?? (receiptToView?.isExpenseNote ? 'Expense note' : 'Receipt') }}</v-card-title>
         <v-card-text>
           <div v-if="receiptToView" class="text-body-2 mb-3">
             {{ receiptToView.transactionDate ? new Date(receiptToView.transactionDate).toLocaleDateString() : 'Date not set' }}
             · {{ receiptToView.totalAmountCents == null ? 'Total not set' : formatCents(receiptToView.totalAmountCents) }}
           </div>
-          <ReceiptPreview v-if="receiptToView && receiptDialogOpen" :receipt-id="receiptToView.id" :image-geometry="receiptToView.imageGeometry" :title="receiptToView.merchantName || 'Linked receipt'" />
+          <div v-if="receiptToView?.isExpenseNote" class="text-body-2">Expense note · no image attached.</div>
+          <ReceiptPreview v-else-if="receiptToView && receiptDialogOpen" :receipt-id="receiptToView.id" :image-geometry="receiptToView.imageGeometry" :title="receiptToView.merchantName || 'Linked receipt'" />
           <div v-if="receiptToView?.notes" class="mt-3 text-body-2">{{ receiptToView.notes }}</div>
           <div v-if="receiptToView?.lineItems.length" class="mt-2">
             <div v-for="line in receiptToView.lineItems" :key="line.id" class="d-flex justify-space-between ga-3 text-body-2">

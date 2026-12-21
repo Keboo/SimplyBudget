@@ -157,6 +157,8 @@ export interface PendingExpenseDto {
   suggestedCategoryId: number | null
   suggestedCategoryName: string | null
   suggestedCategoryDescription: string | null
+  hasMatchingReceipt?: boolean
+  hasMatchingExpenseNote?: boolean
 }
 
 export interface OldestPendingExpenseMonthDto {
@@ -202,6 +204,7 @@ export interface ReceiptImageGeometry {
 
 export interface ReceiptDto {
   imageGeometry?: ReceiptImageGeometry | null
+  isExpenseNote?: boolean
   id: number
   isLinked: boolean
   merchantName: string | null
@@ -216,6 +219,8 @@ export interface ReceiptDto {
 }
 
 export interface ReceiptUpdateRequest {
+  imageGeometry?: ReceiptImageGeometry | null
+  updateImageGeometry?: boolean
   merchantName: string | null
   transactionDate: string | null
   totalAmountCents: number | null
