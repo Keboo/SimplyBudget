@@ -72,24 +72,13 @@ and unchanged saves do not create history. History is included in data exports/i
 (format 3); older exports remain supported. Apply the new database migration before
 deploying the updated application (both SQL Server web and SQLite shared migrations are included).
 
-### Progressive Web App (PWA) Support
-Both the SimplyBudgetWeb.Web includes full PWA support with:
-- Service worker for offline functionality
-- Web app manifest for install-to-homescreen capability
-- Caching strategies for improved performance
-- App icons (192x192 and 512x512)
+### Installing the web app
 
-**Vue/Vite PWA:**
-The Vue frontend uses `vite-plugin-pwa` with Workbox for advanced caching strategies. 
-
-Features include:
-- Automatic service worker registration and updates; newly detected versions reload open tabs without an update toast (unsaved form edits may be lost)
-- Static asset precaching with Workbox
-- Runtime caching for images and Google Fonts
-- App Shell pattern for SPA navigation
-- Customizable manifest configuration in `vite.config.ts`
-
-Note: Service workers only work in production builds and over HTTPS (or localhost).
+Select **Install app** in the top-right corner of the header (the download icon on
+phones). When the browser offers a native install prompt, the button opens it.
+On iPhone, iPad, and Android, the button shows how to add the app from the browser
+menu if no prompt is available. The installed app still requires an internet
+connection; it does not cache pages for offline use.
 
 ### Build Customization
 [Docs](https://learn.microsoft.com/visualstudio/msbuild/customize-by-directory?view=vs-2022&WT.mc_id=DT-MVP-5003472)
