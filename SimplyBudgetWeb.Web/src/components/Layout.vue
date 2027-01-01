@@ -3,11 +3,13 @@ import { computed, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useDisplay, useTheme } from 'vuetify'
 import { useAuthStore } from '@/stores/auth'
+import { usePwaInstallStore } from '@/stores/pwaInstall'
 
 const THEME_STORAGE_KEY = 'SimplyBudgetWebTheme'
 
 const route = useRoute()
 const authStore = useAuthStore()
+const pwaInstall = usePwaInstallStore()
 const theme = useTheme()
 const { xs: phone } = useDisplay()
 const moreOpen = ref(false)
@@ -64,7 +66,45 @@ function toggleTheme() {
     </template>
     <v-btn v-else @click="authStore.login()">Sign in</v-btn>
     </template>
+
+    <v-btn
+      v-if="pwaInstall.mode"
+      id="install-app-button"
+      class="me-2"
+      variant="text"
+      :icon="phone || undefined"
+      :loading="pwaInstall.installing"
+      aria-label="Install app"
+      @click="pwaInstall.mode === 'native' && pwaInstall.promptInstall()"
+    >
+      <v-icon>mdi-download</v-icon>
+      <span v-if="!phone" class="ms-2">Install app</span>
+    </v-btn>
   </v-app-bar>
+
+  <v-dialog
+    v-if="pwaInstall.mode === 'ios' || pwaInstall.mode === 'android'"
+    activator="#install-app-button"
+    aria-labelledby="install-app-title"
+    max-width="440"
+  >
+    <template #default="{ isActive }">
+      <v-card>
+        <v-card-title id="install-app-title">Install Simply Budget</v-card-title>
+        <v-card-text v-if="pwaInstall.mode === 'ios'">
+          In Safari, open the Share menu and choose <strong>Add to Home Screen</strong>.
+          If you see <strong>Open as Web App</strong>, leave it on, then tap <strong>Add</strong>.
+        </v-card-text>
+        <v-card-text v-else>
+          Open your browser menu and choose <strong>Install app</strong> or <strong>Add to Home screen</strong>,
+          then follow the prompts.
+        </v-card-text>
+        <v-card-actions>
+          <v-btn min-height="44" @click="isActive.value = false">Close</v-btn>
+        </v-card-actions>
+      </v-card>
+    </template>
+  </v-dialog>
 
   <v-navigation-drawer
     v-if="authStore.isAuthenticated && !phone"
