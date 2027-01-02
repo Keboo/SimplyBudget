@@ -1,9 +1,6 @@
-using System.Net.Http.Headers;
-using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Azure.Core;
-using Azure.Identity;
+
 using SimplyBudgetWeb.Data;
 
 namespace SimplyBudgetWeb.Services;
@@ -25,10 +22,8 @@ public interface IReceiptCornerDetector
 /// deterministic perspective transform of the original pixels, so receipt content is never
 /// generated or altered by AI.
 /// </summary>
-public sealed class FoundryReceiptCornerDetector : IReceiptCornerDetector
+public sealed class FoundryReceiptCornerDetector(FoundryReceiptClient foundry) : IReceiptCornerDetector
 {
-    public const string HttpClientName = "foundry-receipt-corners";
-    private const string TokenScope = "https://cognitiveservices.azure.com/.default";
     private const double Scale = 1000;
 
     private const string Instructions = """
@@ -74,79 +69,22 @@ public sealed class FoundryReceiptCornerDetector : IReceiptCornerDetector
             },
         },
     };
-    private readonly IConfiguration configuration;
-    private readonly IHttpClientFactory httpClientFactory;
-    private readonly Lazy<TokenCredential> credential;
-
-    public FoundryReceiptCornerDetector(
-        IConfiguration configuration,
-        IHttpClientFactory httpClientFactory,
-        TokenCredential? credential = null)
-    {
-        this.configuration = configuration;
-        this.httpClientFactory = httpClientFactory;
-        this.credential = new Lazy<TokenCredential>(() => credential ?? new DefaultAzureCredential(
-            new DefaultAzureCredentialOptions { ManagedIdentityClientId = configuration["AZURE_CLIENT_ID"] }));
-    }
 
     public async Task<ReceiptImageGeometry?> DetectAsync(byte[] image, string contentType, CancellationToken cancellationToken)
     {
-        var endpoint = configuration["Receipts:FoundryEndpoint"];
-        var deployment = configuration["Receipts:FoundryCornerDeployment"];
-        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var serviceUri) || string.IsNullOrWhiteSpace(deployment))
+        if (!foundry.IsConfigured)
             throw new ReceiptIntegrationNotConfiguredException("Automatic receipt cropping is not configured.");
 
-        var token = await credential.Value.GetTokenAsync(new TokenRequestContext([TokenScope]), cancellationToken);
-        var body = new JsonObject
-        {
-            ["model"] = deployment,
-            ["messages"] = new JsonArray(
-                new JsonObject { ["role"] = "system", ["content"] = Instructions },
-                new JsonObject
-                {
-                    ["role"] = "user",
-                    ["content"] = new JsonArray(
-                        new JsonObject { ["type"] = "text", ["text"] = "Find the receipt corners in this photo." },
-                        new JsonObject
-                        {
-                            ["type"] = "image_url",
-                            ["image_url"] = new JsonObject
-                            {
-                                ["url"] = $"data:{contentType};base64,{Convert.ToBase64String(image)}",
-                                ["detail"] = "high",
-                            },
-                        }),
-                }),
-            ["response_format"] = ResponseFormat.DeepClone(),
-        };
-
-        using var request = new HttpRequestMessage(HttpMethod.Post, new Uri(serviceUri, "openai/v1/chat/completions"))
-        {
-            Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json"),
-        };
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token.Token);
-
-        string content;
         try
         {
-            using var response = await httpClientFactory.CreateClient(HttpClientName)
-                .SendAsync(request, cancellationToken);
-            var responseText = await response.Content.ReadAsStringAsync(cancellationToken);
-            if (!response.IsSuccessStatusCode)
-                throw new ReceiptCornerDetectionFailedException(
-                    $"Foundry returned {(int)response.StatusCode}: {Truncate(responseText)}");
-            content = ReadMessageContent(responseText);
+            var content = await foundry.CompleteAsync(image, contentType, Instructions,
+                "Find the receipt corners in this photo.", ResponseFormat, cancellationToken);
+            return ParseCorners(content);
         }
-        catch (HttpRequestException exception)
+        catch (FoundryReceiptRequestException exception)
         {
-            throw new ReceiptCornerDetectionFailedException("Foundry could not be reached.", exception);
+            throw new ReceiptCornerDetectionFailedException(exception.Message, exception);
         }
-        catch (TaskCanceledException exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            throw new ReceiptCornerDetectionFailedException("Foundry did not respond in time.", exception);
-        }
-
-        return ParseCorners(content);
     }
 
     public static ReceiptImageGeometry? ParseCorners(string modelJson)
@@ -204,23 +142,6 @@ public sealed class FoundryReceiptCornerDetector : IReceiptCornerDetector
         return Enumerable.Range(0, 4).Select(i => sorted[(start + i) % 4]).ToArray();
     }
 
-    private static string ReadMessageContent(string responseText)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(responseText);
-            var message = document.RootElement.GetProperty("choices")[0].GetProperty("message");
-            if (message.TryGetProperty("refusal", out var refusal) && refusal.ValueKind == JsonValueKind.String)
-                throw new ReceiptCornerDetectionFailedException("Foundry declined to analyze the image.");
-            return message.GetProperty("content").GetString()
-                ?? throw new ReceiptCornerDetectionFailedException("Foundry returned no corners.");
-        }
-        catch (Exception exception) when (exception is JsonException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
-        {
-            throw new ReceiptCornerDetectionFailedException("Foundry returned an unexpected response.", exception);
-        }
-    }
-
     private static JsonObject Point() => new()
     {
         ["type"] = "object",
@@ -232,6 +153,4 @@ public sealed class FoundryReceiptCornerDetector : IReceiptCornerDetector
             ["y"] = new JsonObject { ["type"] = "integer" },
         },
     };
-
-    private static string Truncate(string value) => value.Length <= 300 ? value : value[..300];
 }

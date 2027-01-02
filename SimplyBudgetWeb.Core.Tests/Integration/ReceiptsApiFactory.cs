@@ -1,6 +1,8 @@
 using System.Security.Claims;
 using System.Text.Encodings.Web;
 
+using Azure.Core;
+
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -31,6 +33,7 @@ public sealed class ReceiptsApiFactory : WebApplicationFactory<Program>
     public FakeReceiptAnalyzer Analyzer { get; } = new();
     public FakeReceiptCornerDetector CornerDetector { get; } = new();
     public RecordingReceiptMonthNotifier MonthNotifier { get; } = new();
+    public HttpMessageHandler? FoundryHandler { get; init; }
     public bool Authenticated { get; set; } = true;
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -43,11 +46,17 @@ public sealed class ReceiptsApiFactory : WebApplicationFactory<Program>
             ["AzureAd:TenantId"] = "00000000-0000-0000-0000-000000000000",
             ["AzureAd:ClientId"] = "00000000-0000-0000-0000-000000000001",
             ["Authorization:SimplyBudgetUsersGroupId"] = GroupId,
+            ["Receipts:DocumentIntelligenceEndpoint"] = "",
             ["WarmUpOnStartup"] = "false",
             ["RunMigrationsOnStartup"] = "false",
         })
         {
             builder.UseSetting(key, value);
+        }
+        if (FoundryHandler is not null)
+        {
+            builder.UseSetting("Receipts:FoundryEndpoint", "https://example.openai.azure.com/");
+            builder.UseSetting("Receipts:FoundryCornerDeployment", "test-receipts");
         }
         builder.ConfigureServices(services =>
         {
@@ -64,9 +73,20 @@ public sealed class ReceiptsApiFactory : WebApplicationFactory<Program>
             services.AddDbContext<BudgetWebContext>(options => options.UseSqlite(connection));
 
             services.RemoveAll<IReceiptImageStore>();
-            services.RemoveAll<IReceiptAnalyzer>();
             services.AddSingleton<IReceiptImageStore>(ImageStore);
-            services.AddSingleton<IReceiptAnalyzer>(Analyzer);
+            if (FoundryHandler is { } handler)
+            {
+                var credential = new Mock<TokenCredential>();
+                credential.Setup(x => x.GetTokenAsync(It.IsAny<TokenRequestContext>(), It.IsAny<CancellationToken>()))
+                    .ReturnsAsync(new AccessToken("test-token", DateTimeOffset.UtcNow.AddHours(1)));
+                services.AddSingleton(credential.Object);
+                services.AddHttpClient(FoundryReceiptClient.HttpClientName).ConfigurePrimaryHttpMessageHandler(() => handler);
+            }
+            else
+            {
+                services.RemoveAll<IReceiptAnalyzer>();
+                services.AddSingleton<IReceiptAnalyzer>(Analyzer);
+            }
             services.RemoveAll<IReceiptCornerDetector>();
             services.AddSingleton<IReceiptCornerDetector>(CornerDetector);
             services.RemoveAll<IBudgetMonthUpdateNotifier>();
@@ -200,7 +220,7 @@ public sealed class FakeReceiptAnalyzer : IReceiptAnalyzer
         1250,
         [new ExtractedReceiptLine("Latte", 450), new ExtractedReceiptLine("Sandwich", 800)]);
 
-    public Task<ReceiptExtraction> AnalyzeAsync(byte[] image, CancellationToken cancellationToken)
+    public Task<ReceiptExtraction> AnalyzeAsync(byte[] image, string contentType, string? description, CancellationToken cancellationToken)
     {
         Started.TrySetResult();
         return Completion?.Task ?? (Exception is null ? Task.FromResult(Result) : Task.FromException<ReceiptExtraction>(Exception));

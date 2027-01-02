@@ -34,7 +34,7 @@ public class FoundryReceiptCornerDetectorTests
             .Build();
         var handler = new RecordingHandler(status, responseBody);
         var factory = Mock.Of<IHttpClientFactory>(x => x.CreateClient(It.IsAny<string>()) == new HttpClient(handler));
-        return (new FoundryReceiptCornerDetector(configuration, factory, new StaticTokenCredential()), handler);
+        return (new FoundryReceiptCornerDetector(new FoundryReceiptClient(configuration, factory, new StaticTokenCredential())), handler);
     }
 
     [Test]

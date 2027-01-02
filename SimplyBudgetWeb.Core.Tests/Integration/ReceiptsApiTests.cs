@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text.Json.Nodes;
 
 using Azure;
 using Azure.Identity;
@@ -192,6 +193,106 @@ public class ReceiptsApiTests
             await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.BadRequest);
         }
         await Assert.That(factory.CornerDetector.Calls.Count).IsEqualTo(2);
+    }
+
+    [Test]
+    public async Task Upload_SendsDescriptionWithImageToFoundryAndPersistsExtractedDetails()
+    {
+        using var foundry = new RecordingFoundryHandler(HttpStatusCode.OK, """
+            {"merchantName":"Corner Cafe","transactionDate":"2026-03-04","totalAmountCents":1250,
+             "lineItems":[{"description":"Latte","amountCents":450}]}
+            """);
+        using var factory = new ReceiptsApiFactory { FoundryHandler = foundry };
+        await factory.EnsureDatabaseAsync();
+        using var client = factory.CreateClient();
+        using var form = ImageForm(PngBytes, "scan.png", "image/png");
+        const string description = "Lunch with \"Team A\"\nClient meeting";
+        form.Add(new StringContent($"  {description}  "), "description");
+
+        using var response = await client.PostAsync("/api/receipts", form);
+
+        var body = JsonNode.Parse(foundry.Bodies.Single())!;
+        await Assert.That(body["model"]!.GetValue<string>()).IsEqualTo("test-receipts");
+        var messages = body["messages"]!;
+        await Assert.That(messages[1]!["role"]!.GetValue<string>()).IsEqualTo("user");
+        var content = messages[1]!["content"]!;
+        await Assert.That(content[0]!["text"]!.GetValue<string>()).EndsWith($"\n{description}");
+        await Assert.That(content[1]!["image_url"]!["url"]!.GetValue<string>())
+            .IsEqualTo($"data:image/png;base64,{Convert.ToBase64String(PngBytes)}");
+        await Assert.That(body["response_format"]!["json_schema"]!["name"]!.GetValue<string>()).IsEqualTo("receipt_details");
+
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var created = (await response.Content.ReadFromJsonAsync<ReceiptDto>())!;
+        var saved = (await client.GetFromJsonAsync<ReceiptDto>($"/api/receipts/{created.Id}"))!;
+        await Assert.That(saved.Description).IsEqualTo(description);
+        await Assert.That(saved.MerchantName).IsEqualTo("Corner Cafe");
+        await Assert.That(saved.TransactionDate).IsEqualTo(new DateTime(2026, 3, 4));
+        await Assert.That(saved.TotalAmountCents).IsEqualTo(1250);
+        await Assert.That(saved.LineItems.Single().Description).IsEqualTo("Latte");
+        await Assert.That(saved.LineItems.Single().AmountCents).IsEqualTo(450);
+    }
+
+    [Test]
+    [Arguments(null)]
+    [Arguments("   ")]
+    public async Task Upload_WithoutDescriptionDoesNotUseFoundryForExtraction(string? description)
+    {
+        using var foundry = new RecordingFoundryHandler(HttpStatusCode.OK, "");
+        using var factory = new ReceiptsApiFactory { FoundryHandler = foundry };
+        await factory.EnsureDatabaseAsync();
+        using var client = factory.CreateClient();
+        using var form = ImageForm(JpegBytes, "receipt.jpg", "image/jpeg");
+        if (description is not null)
+            form.Add(new StringContent(description), "description");
+
+        using var response = await client.PostAsync("/api/receipts", form);
+
+        await Assert.That(foundry.Bodies).IsEmpty();
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var saved = (await response.Content.ReadFromJsonAsync<ReceiptDto>())!;
+        await Assert.That(saved.Description).IsNull();
+        await Assert.That(saved.ProcessingMessage).IsEqualTo("Receipt extraction is not configured.");
+    }
+
+    [Test]
+    [Arguments(HttpStatusCode.BadRequest, "", "Automatic extraction failed")]
+    [Arguments(HttpStatusCode.OK, """{"merchantName":"Cafe","transactionDate":"bad-date","totalAmountCents":1250,"lineItems":[]}""",
+        "Automatic extraction failed")]
+    [Arguments(HttpStatusCode.OK, """{"merchantName":null,"transactionDate":null,"totalAmountCents":null,"lineItems":[]}""",
+        "the total was not recognized")]
+    public async Task Upload_KeepsReceiptForReviewWhenFoundryCannotExtractDetails(
+        HttpStatusCode status, string modelOutput, string expectedMessage)
+    {
+        using var foundry = new RecordingFoundryHandler(status, modelOutput);
+        using var factory = new ReceiptsApiFactory { FoundryHandler = foundry };
+        await factory.EnsureDatabaseAsync();
+        using var client = factory.CreateClient();
+        using var form = ImageForm(JpegBytes, "receipt.jpg", "image/jpeg");
+        form.Add(new StringContent("Client lunch"), "description");
+
+        using var response = await client.PostAsync("/api/receipts", form);
+
+        await Assert.That(foundry.Bodies.Count).IsEqualTo(1);
+        await Assert.That(response.StatusCode).IsEqualTo(HttpStatusCode.Created);
+        var saved = (await response.Content.ReadFromJsonAsync<ReceiptDto>())!;
+        await Assert.That(saved.Description).IsEqualTo("Client lunch");
+        await Assert.That(saved.TotalAmountCents).IsNull();
+        await Assert.That(saved.ProcessingStatus).IsEqualTo("needs-review");
+        await Assert.That(saved.ProcessingMessage).Contains(expectedMessage);
+    }
+
+    private sealed class RecordingFoundryHandler(HttpStatusCode status, string content) : HttpMessageHandler
+    {
+        public List<string> Bodies { get; } = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Bodies.Add(await request.Content!.ReadAsStringAsync(cancellationToken));
+            return new HttpResponseMessage(status)
+            {
+                Content = JsonContent.Create(new { choices = new[] { new { message = new { content } } } }),
+            };
+        }
     }
 
     [Test]
