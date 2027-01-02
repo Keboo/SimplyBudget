@@ -267,7 +267,7 @@ public class ReceiptsController(
         string? processingMessage = null;
         try
         {
-            extraction = await analyzer.AnalyzeAsync(bytes, cancellationToken);
+            extraction = await analyzer.AnalyzeAsync(bytes, contentType, receipt.Description, cancellationToken);
             processingMessage = extraction.TotalAmountCents is null
                 ? "Review the receipt details; the total was not recognized."
                 : null;
@@ -276,7 +276,7 @@ public class ReceiptsController(
         {
             processingMessage = exception.Message;
         }
-        catch (RequestFailedException exception)
+        catch (Exception exception) when (exception is RequestFailedException or FoundryReceiptRequestException)
         {
             logger.LogWarning(exception, "Receipt extraction failed for receipt {ReceiptId}.", receipt.Id);
             processingMessage = "Automatic extraction failed. Enter or correct the receipt details.";

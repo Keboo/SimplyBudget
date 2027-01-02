@@ -400,7 +400,7 @@ onBeforeUnmount(() => {
         v-model="uploadDescription"
         label="Description (optional)"
         maxlength="500"
-        hint="Pre-fills the expense description when you attach this receipt."
+        hint="Gives AI context when reading the receipt and pre-fills the expense description."
         persistent-hint
         class="mb-3"
         :disabled="preparingImage || uploading || incompleteReceipt !== null"

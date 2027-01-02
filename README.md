@@ -117,8 +117,9 @@ SimplyBudget-specific infrastructure (managed by this Terraform config):
 - Managed identity, backend Container App, Application Insights, Azure Static Web App, private receipt
   Blob Storage, and Azure AI Document Intelligence (Foundry tool) all live in this resource group
 - Receipt images are stored in a private container. The backend managed identity receives
-  `Storage Blob Data Contributor` and `Cognitive Services User`; receipt analysis uses the
-  `prebuilt-receipt` Document Intelligence model.
+  `Storage Blob Data Contributor` and `Cognitive Services User`. Receipt extraction uses the
+  `prebuilt-receipt` Document Intelligence model for uploads without a description and
+  the existing Foundry vision deployment for uploads with one when Foundry is configured.
 - Frontend hosting is provisioned as an Azure Static Web App, and backend CORS allows that origin
 - Frontend production builds use Terraform's `backend_url` output
 
@@ -179,8 +180,10 @@ edits. Unsaved drafts survive switching receipts or refreshing the list, but not
 or reloading the browser. Possible duplicates are kept with a non-blocking warning, not a prompt.
 
 Before **Take a photo** or **Choose file**, enter an optional description (up to 500 characters).
-It is saved with the receipt, even if extraction fails, and cleared from capture after a successful
-upload. Failed uploads retain it for retry. Change it later under **Edit receipt**.
+When Foundry is configured, the description is sent with the image as context for extracting
+receipt details. It is saved with the receipt, even if extraction fails, and cleared from capture
+after a successful upload. Failed uploads retain it for retry. Change it later under **Edit receipt**;
+editing the description does not re-run extraction.
 Apply the `AddReceiptDescription` database migration before deploying this update.
 
 For expenses without an image, choose **Add expense note** on the Receipts page and enter a
